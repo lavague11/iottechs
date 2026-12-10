@@ -22,10 +22,17 @@ test("lead rows carry no count-only secondary line", () => {
 test("NVR parent lists the recorder + every real drive record; totals use the unchanged aggregates", () => {
   assert.ok(/total: nvrGroupTotal/.test(editor));
   // Children carry the real item ref + kind + slot so they can be edited inline (recorder + each drive).
-  assert.ok(/\{ ref: nvrItem, kind: "nvr", name: nvrItem\.name[\s\S]*?\.\.\.driveItems\.map\(\(d\) => \(\{ ref: d, kind: "drive", slot: d\.slot/.test(editor), "recorder + driveItems with refs");
+  assert.ok(/const driveChildren = driveItems\.map\(\(d\) => \(\{ ref: d, kind: "drive", slot: d\.slot/.test(editor), "driveItems with refs");
+  assert.ok(/\{ ref: nvrItem, kind: "nvr", name: nvrItem\.name[\s\S]*?\.\.\.driveChildren/.test(editor), "recorder then every drive");
+  // EVERY drive is listed, recorder picked or not. The group row is the only place these rows render (the
+  // flat list skips them), so a drive left out of its children had no row anywhere on screen while still
+  // being billed — the same hole that hid a duplicate recorder (tests/proposal-import-math.test.mjs).
+  assert.ok(/: \[\{ kind: "nvr", placeholder: true, name: "", price: 0, total: 0 \}, \.\.\.driveChildren\]/.test(editor),
+    "no recorder yet: placeholder selector AND the real drives");
   // `sumOf` IS itemTotal in retail mode and techItemTotal in the work order's payout mode — the aggregate
   // shape is unchanged, it just reads the column this render is editing (see the `payout` prop).
-  assert.ok(/const nvrGroupTotal = nvrItem \? sumOf\(nvrItem\) \+ driveItems\.reduce/.test(editor), "aggregate math untouched");
+  assert.ok(/const nvrGroupTotal = \(nvrItem \? sumOf\(nvrItem\) : 0\) \+ driveItems\.reduce/.test(editor),
+    "aggregate math unchanged, and it counts the drives it renders whether or not a recorder is picked");
   assert.ok(/const sumOf = payout \? techItemTotal : itemTotal;/.test(editor), "sumOf resolves to itemTotal for retail");
 });
 

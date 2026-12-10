@@ -334,20 +334,65 @@ export function nvrSetupLine(book) {
   const b = book || loadPriceBook();
   return { id: newItemId(), name: displayNameOf("NVR Setup", b), baseName: "NVR Setup", qty: 1, price: priceOf("NVR Setup", b), cost: 0, nvrSetup: true, ...catalogStampFor("NVR Setup", "camera") };
 }
+// ---- Which row is the recorder, and which rows a grouped system bar owns -------------------------------
+// ONE definition of "this line is the recording hardware": an NVR/DVR product line, never the "NVR Setup"
+// LABOR line (which also starts with "NVR") and never a package header. Every caller reads it from here —
+// the builder used to keep its own looser copy (/^NVR/ on the name alone), which picked up the labor line
+// as the recorder whenever that line happened to come first.
+export const isRecorderLine = (it) => !it?.sub && !it?.nvrSetup && /^NVR/i.test(it?.name || "") && !/nvr setup/i.test(it?.name || "");
+export const recorderItem = (svc) => (svc?.items || []).find(isRecorderLine) || null;
+const channelsOf = (it) => +(String(it?.name || "").match(/(\d+)\s*-?\s*Channel/i)?.[1] || 0);
+
+// The rows a GROUPED system bar renders (camera: recorder + slotted drives + slotted displays · sound:
+// amplifier + its rack add-on) and the rows the flat list renders. These are a PARTITION of svc.items:
+// together they are every row, and they never overlap — so the rows you can SEE always add up to the
+// service subtotal.
+//
+// That invariant is what was broken. The builder filtered ANY line whose name started with "NVR" out of
+// the flat list, but its NVR group row only ever rendered the FIRST one. A second recorder was therefore
+// billed into the subtotal and printed in the PDF while having no row anywhere on screen — the reported
+// "2 NVRs for 16-channel, two $300 charges". Drives with no recorder picked yet, and displays on a service
+// with no recorder, disappeared the same way.
+export function serviceRowPartition(svc) {
+  const items = svc?.items || [];
+  const grouped = new Set();
+  if (svc?.key === "camera") {
+    const rec = recorderItem(svc);
+    if (rec) grouped.add(rec);
+    items.forEach((it) => { if (it.slot != null || it.displaySlot != null) grouped.add(it); });
+  } else if (svc?.key === "sound") {
+    items.forEach((it) => { if (it.ampSlot === 1 || it.ampSlot === 2) grouped.add(it); });
+  }
+  return { grouped, visible: items.filter((it) => !grouped.has(it)) };
+}
+
+// Enforce EXACTLY ONE recorder in a camera service's items. Two NVR lines is never a real quote — a
+// 16-channel recorder does not become two — and the grouped NVR row renders only one of them, so the
+// extra was invisible money. The recorder KEPT is the one with the most channels: it is the only one that
+// could hold the cameras, so dropping the smaller never leaves the job short. Same contract as
+// ensureNvrSetup: returns the SAME array ref when there is nothing to merge, and it runs as items are
+// ASSEMBLED (survey import, survey sync, manual merge) — never against a historical or signed snapshot.
+export function ensureOneRecorder(items) {
+  const list = Array.isArray(items) ? items : [];
+  const recs = list.filter(isRecorderLine);
+  if (recs.length < 2) return list;
+  const keep = recs.reduce((best, it) => (channelsOf(it) > channelsOf(best) ? it : best), recs[0]);
+  return list.filter((it) => it === keep || !isRecorderLine(it));
+}
+
 // Enforce EXACTLY ONE NVR Setup line in a camera service's items when (and only when) it has an NVR, placed
 // right after the NVR + its drives. No NVR → no setup. Dedup-safe + idempotent. Returns a NEW items array
 // (or the same ref when nothing changes). NEVER touches other lines' price/qty — additive only. NOT applied
 // to historical proposals (snapshot rule); it runs as new camera services / NVRs are built.
 export function ensureNvrSetup(items, book) {
   const list = Array.isArray(items) ? items : [];
-  const isNvrHardware = (it) => !it.sub && !it.nvrSetup && /^NVR/.test(it.name || "") && !/nvr setup/i.test(it.name || "");
-  const hasNvr = list.some(isNvrHardware);
+  const hasNvr = list.some(isRecorderLine);
   const setups = list.filter((it) => it.nvrSetup);
   if (!hasNvr) return setups.length ? list.filter((it) => !it.nvrSetup) : list;   // NVR removed → drop setup
   if (setups.length === 1) return list;                                            // already exactly one
   if (setups.length > 1) { let kept = false; return list.filter((it) => !it.nvrSetup || (kept ? false : (kept = true))); }
   // none yet → insert after the NVR and its last slotted drive
-  const idxNvr = list.findIndex(isNvrHardware);
+  const idxNvr = list.findIndex(isRecorderLine);
   let insertAt = idxNvr + 1;
   list.forEach((it, i) => { if (it.slot != null) insertAt = Math.max(insertAt, i + 1); });
   const next = [...list];
@@ -442,32 +487,47 @@ export function allCatalogEntries(book) {
 
 // Survey marker kind → proposal line item. Kinds from public/widgets/site-survey.html GROUPS.
 const SURVEY_KIND_MAP = {
+  // Flags that decide what a marker BECOMES, so the import stops inventing lines:
+  //   derived    — the quote computes this one itself (the recorder, from the camera count). The marker
+  //                says "there is a rack here", not "add another recorder".
+  //   infoOnly   — real scope, no charge and no labor. A $0 row in the customer's cost table is a
+  //                placeholder, so it is recorded as a staff-side scope note instead.
+  //   toastCore  — always rendered as its proper core block (device + waived $150 Line Drop) by
+  //                toastBaselineItems; a bare count row used to REPLACE that block and lose the drop.
+  //   slotKey    — belongs INSIDE a grouped system bar (a display bay, the amp bay), not beside it.
   cam:    { service: "camera", name: "Camera",               price: 70,  bundle: true, locate: true },
-  nvr:    { service: "camera", name: "NVR (16-Channel)",     price: 300 },
-  isp:    { service: "camera", name: "ISP",                  price: 0 },
+  nvr:    { service: "camera", name: "NVR (16-Channel)",     price: 300, derived: true },
+  isp:    { service: "camera", name: "ISP",                  price: 0,   infoOnly: true },
   poe:    { service: "camera", name: "PoE Switch",           price: 140 },
-  disp:   { service: "camera", name: "Display / Monitor",    price: 0 },
+  disp:   { service: "camera", name: "Display / Monitor",    price: 0,   slotKey: "displaySlot" },
   spk:    { service: "sound",  name: "Speaker",              price: 120, locate: true },
-  amp:    { service: "sound",  name: "Amplifier (4-Zone)",   price: 350 },
-  aux:    { service: "sound",  name: "Audio Input",          price: 0 },
+  amp:    { service: "sound",  name: "Amplifier (4-Zone)",   price: 350, slotKey: "ampSlot" },
+  aux:    { service: "sound",  name: "Audio Input",          price: 0,   infoOnly: true },
   // Per the Toast Equipment Cable Guide: Pronto/Meraki and ISP are Toast-managed / customer-
   // provided (no cable charge); every other Toast device is hardwired and gets a Cat6 Drop
   // line ($150) plus its own numbered block, same as camera.
-  pronto: { service: "toast",  name: "Pronto / Meraki",      price: 0 },
+  pronto: { service: "toast",  name: "Pronto / Meraki",      price: 0, toastCore: true },
   tap:    { service: "toast",  name: "Access Point",         price: 140, locate: true, needsLine: true, mount: true },
   tpoe:   { service: "toast",  name: "24-Port Switch",   price: 140, locate: true, needsLine: true },
   pos:    { service: "toast",  name: "POS Terminal",         price: 0, locate: true, needsLine: true },
   kprint: { service: "toast",  name: "Kitchen Printer",      price: 0, locate: true, needsLine: true },
   kds:    { service: "toast",  name: "Kitchen Display (KDS)",price: 0, locate: true, needsLine: true, mount: true },
   ssk:    { service: "toast",  name: "Self-Service Kiosk",   price: 0, locate: true, needsLine: true },
-  tisp:   { service: "toast",  name: "ISP Router",           price: 0 },
+  tisp:   { service: "toast",  name: "ISP Router",           price: 0, toastCore: true },
   door:   { service: "alarm",  name: "Door/Window Sensor",   price: 45,  locate: true },
   motion: { service: "alarm",  name: "Motion Sensor",        price: 65,  locate: true },
   glass:  { service: "alarm",  name: "Glass-Break Sensor",   price: 70,  locate: true },
   keypad: { service: "alarm",  name: "Keypad",               price: 110, locate: true },
   fire:   { service: "alarm",  name: "Smoke / CO Detector",  price: 85,  locate: true },
-  aisp:   { service: "alarm",  name: "ISP",                  price: 0 },
-  // misc annotation kinds (important / outlet / hazard / note) are intentionally skipped
+  aisp:   { service: "alarm",  name: "ISP",                  price: 0,   infoOnly: true },
+};
+// Misc-group markers are notes on the plan, not equipment: they never carry a price. They used to be
+// dropped silently, so an outlet the surveyor flagged never reached the office at all. They now land in
+// the service note as scope — the information survives without a $0 line in the customer's cost table.
+const ANNOTATION_LABELS = {
+  outlet:    ["outlet", "outlets"],
+  hazard:    ["hazard", "hazards"],
+  important: ["flagged note", "flagged notes"],
 };
 
 let _iid = 1;
@@ -782,10 +842,21 @@ export function surveyToImport(survey, floorIndex) {
   const cameras = [];  // one entry per camera marker (gets the labor bundle)
   const devices = [];  // one entry per other individually-placed marker (its own numbered block)
   const seenKinds = new Set();
+  // Placed on the plan, never billed: Misc annotations and the infoOnly kinds. Kept as scope so nothing
+  // the surveyor marked just disappears. Keyed by singular label -> { one, many, n }.
+  const siteNotes = new Map();
+  const addNote = (one, many, n = 1) => {
+    const e = siteNotes.get(one) || { one, many, n: 0 };
+    e.n += n; siteNotes.set(one, e);
+  };
   floors.forEach(({ f, i: fi }) => {
     (f.markers || []).forEach((m) => {
       const map = SURVEY_KIND_MAP[m.kind];
-      if (!map) return;
+      if (!map) {
+        const ann = ANNOTATION_LABELS[m.kind];
+        if (ann) addNote(ann[0], ann[1]);
+        return;
+      }
       seenKinds.add(m.kind);
       // Every marker carries its placement mode from the survey tool ('out'/'in') — shown
       // as an (O)/(I) suffix on camera and Toast line items (per the owner's convention).
@@ -819,8 +890,12 @@ export function surveyToImport(survey, floorIndex) {
     });
   });
   // Exactly ONE recorder, sized to the camera count: ≤8 → 8-Ch, ≤16 → 16-Ch, else 32-Ch. Upgrading
-  // is a swap, never a second NVR. An explicit "nvr" survey marker is skipped below so it can't
-  // add a duplicate — the recorder is always derived from how many cameras there are.
+  // is a swap, never a second NVR. An "nvr" marker is DERIVED-only (see the kind map): while there are
+  // cameras to size the recorder from it adds no line of its own, so placing the rack on the plan can no
+  // longer produce a second NVR. It used to: the marker carries no `locate`, so it fell through to the
+  // aggregated-counts pass below — where the devices pass's dedup guard never saw it — and the job carried
+  // BOTH the derived recorder and a hardcoded "NVR (16-Channel)" at $300: invisible in the builder (the
+  // NVR group row renders only one) and printed twice in the PDF.
   if (cameras.length) {
     const nvr = cameras.length <= 8 ? "NVR (8-Channel)" : cameras.length <= 16 ? "NVR (16-Channel)" : "NVR (32-Channel)";
     svcFor("camera").items.push({ id: newItemId(), name: nvr, qty: 1, price: px(nvr), cost: 0 });
@@ -831,8 +906,8 @@ export function surveyToImport(survey, floorIndex) {
   // name, single sub-item = the device at its catalog/price-book price.
   const perKindNum = {};
   devices.forEach((dev) => {
-    if (dev.kind === "nvr") return; // recorder is auto-sized from the camera count above (no dupes)
     const map = SURVEY_KIND_MAP[dev.kind];
+    if (map.derived) return;   // the recorder is sized from the camera count above, never placed twice
     const svc = svcFor(map.service);
     perKindNum[dev.kind] = (perKindNum[dev.kind] || 0) + 1;
     const base = blockLabel(dev.name, dn(map.name), perKindNum[dev.kind]);
@@ -856,7 +931,40 @@ export function surveyToImport(survey, floorIndex) {
   // Everything else: aggregated counts only (no individual location names available).
   Object.entries(counts).forEach(([kind, qty]) => {
     const map = SURVEY_KIND_MAP[kind];
+    // The recorder is derived from the camera count above. A marker only falls through to its own line
+    // when there are NO cameras to size one from — so a recorder-only plan still quotes a recorder, and a
+    // plan with cameras can never end up with two. qty is pinned to 1: two rack pins is still one recorder.
+    if (map.derived) {
+      if (cameras.length) return;
+      svcFor(map.service).items.push({ id: newItemId(), name: dn(map.name), qty: 1, price: px(map.name, map.price), cost: 0 });
+      return;
+    }
+    // Toast's network core renders through toastBaselineItems below as a real block (the device plus its
+    // waived $150 Line Drop). Placing it on the plan used to swap that block for a bare $0 row, so marking
+    // the ISP on the floor plan made the quote WORSE than not marking it.
+    if (map.toastCore) { seenKinds.delete(kind); return; }
+    // Scope with no charge and no labor: a note the office can see, not a $0 placeholder row.
+    if (map.infoOnly) {
+      const nm = dn(map.name);
+      addNote(nm, nm + (/s$/i.test(nm) ? "" : "s"), qty);
+      return;
+    }
     const svc = svcFor(map.service);
+    // A display / an amplifier belongs IN its grouped system bar, in a slot. Placed as a plain row it sat
+    // beside an empty "Displays" / "Amp" group showing a placeholder — two rows for one device. Money is
+    // unchanged: a display bay starts on the catalog's "Customer Provided" ($0), which is what the old
+    // invented "Display / Monitor" row priced at anyway, and the office picks the real option in the group.
+    if (map.slotKey === "displaySlot") {
+      for (let i = 1; i <= Math.min(qty, 4); i++) {
+        svc.items.push({ id: newItemId(), name: dn("Customer Provided"), baseName: "Customer Provided", qty: 1,
+          price: px("Customer Provided", 0), cost: 0, displaySlot: i, ...catalogStampFor("Customer Provided", "camera") });
+      }
+      return;
+    }
+    if (map.slotKey === "ampSlot") {
+      svc.items.push({ id: newItemId(), name: dn(map.name), qty, price: px(map.name, map.price), cost: 0, ampSlot: 1 });
+      return;
+    }
     svc.items.push({ id: newItemId(), name: dn(map.name), qty, price: px(map.name, map.price), cost: 0 });
   });
 
@@ -865,8 +973,18 @@ export function surveyToImport(survey, floorIndex) {
   if (byService.toast) {
     byService.toast.items = [...toastBaselineItems(book, seenKinds), ...byService.toast.items];
   }
+  // One recorder per camera service, belt and braces: the derived line above is already the only one this
+  // function emits, but the invariant is cheap and this is where imported items are assembled.
+  if (byService.camera) byService.camera.items = ensureOneRecorder(byService.camera.items);
 
-  return Object.values(byService);
+  const out = Object.values(byService);
+  // Site notes ride on the FIRST service's note — staff-facing (svc.note is not printed on the customer's
+  // proposal), which is exactly right for "marked on the plan, nothing to bill".
+  if (siteNotes.size && out.length) {
+    const line = "Noted on the plan: " + [...siteNotes.values()].map((e) => `${e.n} ${e.n === 1 ? e.one : e.many}`).join(" · ");
+    out[0].note = out[0].note ? `${out[0].note}\n${line}` : line;
+  }
+  return out;
 }
 
 // ---- Totals ----------------------------------------------------------------

@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { PROPOSAL_CATALOG, newItemId, svcSubtotal, itemTotal, techItemTotal, priceOf, displayNameOf, serviceColor, effectiveCatalog, allCatalogEntries, loadPriceBook, presetsForService, makePresetBlock, lineRole, infraKindOf, nvrSummary, dispSummary, itemTypeOf, ensureNvrSetup, WAIVER_CAUSES, waiverCausesOf, hasWaiverCause, withWaiverCause, isWaived } from "../../../lib/proposal";
+import { PROPOSAL_CATALOG, newItemId, svcSubtotal, itemTotal, techItemTotal, priceOf, displayNameOf, serviceColor, effectiveCatalog, allCatalogEntries, loadPriceBook, presetsForService, makePresetBlock, lineRole, infraKindOf, nvrSummary, dispSummary, itemTypeOf, ensureNvrSetup, recorderItem, serviceRowPartition, WAIVER_CAUSES, waiverCausesOf, hasWaiverCause, withWaiverCause, isWaived } from "../../../lib/proposal";
 import { skipOutsideClose } from "../../../lib/outside-click";
 import ItemNameField from "./item-name-field";
 import { bulkSubMatches, bulkItemMatches, applyBulkTargets, subKey, numEq } from "../../../lib/proposal-bulk";
@@ -578,7 +578,7 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   const [hdrSync, setHdrSync] = useState(false);
   const surveyCamN = +surveyImport?.cameraCount || 0;
   const camOutOfSync = !readOnly && svc.key === "camera" && !!surveyImport?.onSync && surveyCamN > 0 && surveyCamN !== camCount;
-  const nvrItem = svc.items.find((it) => !it.sub && /^NVR/.test(it.name));
+  const nvrItem = recorderItem(svc);
   const hddSlots = slotsFor(nvrItem?.name);
   const driveAt = (n) => svc.items.find((it) => it.slot === n);
   const displayAt = (n) => svc.items.find((it) => it.displaySlot === n);
@@ -747,10 +747,13 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   const setSlotField = (n, patch) => { const d = driveAt(n); if (d) patchItem(d.id, patch); };
   const setDisplayField = (n, patch) => { const d = displayAt(n); if (d) patchItem(d.id, patch); };
   const setNvrField = (patch) => { if (nvrItem) patchItem(nvrItem.id, patch); };
-  // NVR + slotted drives/displays live only in the system bar, not the editable item list.
-  // NVR hardware + drives + displays live in the NVR/Displays lead group; the NVR SETUP labor line is NOT
-  // a sysbar item (it starts with "NVR" but is a normal labor line) — it renders in the flat list.
-  const inSysbar = (it) => (svc.key === "camera" && !it.nvrSetup && (it.slot != null || it.displaySlot != null || /^NVR/.test(it.name || ""))) || (svc.key === "sound" && it.ampSlot != null);
+  // Which rows the grouped system bars own. ONE source (lib/proposal.js serviceRowPartition), and it is a
+  // PARTITION: a row is rendered either by a group row below or by the flat list — never by neither. The
+  // old local predicate filtered EVERY line whose name began with "NVR" out of the list while the group
+  // row rendered only the first, so a duplicate recorder was billed with no row anywhere on screen. The
+  // NVR SETUP labor line also starts with "NVR" and is a normal flat-list row (isRecorderLine excludes it).
+  const groupedRows = serviceRowPartition(svc).grouped;
+  const inSysbar = (it) => groupedRows.has(it);
   // ---- Audio system bar: amplifier pick (+ price/cost) and the Rack & Mount add-on ----
   const soundMode = svc.key === "sound";
   const ampModels = soundMode ? catalog.filter((c) => /^Amplifier/i.test(c.name)) : [];
@@ -930,7 +933,9 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   const displayItems = camMode ? svc.items.filter((it) => it.displaySlot != null) : [];
   // Displays are add-on-demand: show 1 by default, reveal more with "+ Add display" (or as many as are filled).
   const dispVisible = Math.max(1, displayItems.reduce((m, it) => Math.max(m, it.displaySlot || 0), 0), dispShown);
-  const nvrGroupTotal = nvrItem ? sumOf(nvrItem) + driveItems.reduce((s, it) => s + sumOf(it), 0) : 0;
+  // Drives count toward the group whether or not a recorder is picked yet — the group OWNS those rows, so
+  // leaving them out of its total (while the flat list skips them too) hid their money completely.
+  const nvrGroupTotal = (nvrItem ? sumOf(nvrItem) : 0) + driveItems.reduce((s, it) => s + sumOf(it), 0);
   const displaysTotal = displayItems.reduce((s, it) => s + sumOf(it), 0);
   // NVR + Displays are now ALWAYS inline-editable lead rows (no "Edit mode" form takeover). The camera
   // sysbar form is gone; a no-NVR service shows the recorder child as a compact inline selector instead.
@@ -939,17 +944,21 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   const showSysbar = false;
   const leadRows = [];
   if (camMode) {
+    // Every real drive record, listed whichever way the recorder reads — a drive the group hides but does
+    // not render is money on the invoice with no row anywhere on screen.
+    const driveChildren = driveItems.map((d) => ({ ref: d, kind: "drive", slot: d.slot, name: d.name || "Storage drive", price: amtOf(d), total: sumOf(d) }));
     const nvrChildren = nvrItem
-      ? [{ ref: nvrItem, kind: "nvr", name: nvrItem.name, price: amtOf(nvrItem), total: sumOf(nvrItem) },
-         ...driveItems.map((d) => ({ ref: d, kind: "drive", slot: d.slot, name: d.name || "Storage drive", price: amtOf(d), total: sumOf(d) }))]
-      : [{ kind: "nvr", placeholder: true, name: "", price: 0, total: 0 }];   // pick the recorder inline
+      ? [{ ref: nvrItem, kind: "nvr", name: nvrItem.name, price: amtOf(nvrItem), total: sumOf(nvrItem) }, ...driveChildren]
+      : [{ kind: "nvr", placeholder: true, name: "", price: 0, total: 0 }, ...driveChildren];   // pick the recorder inline
     leadRows.push({ key: "nvr", title: nvrItem ? `NVR · ${nvrShort(nvrItem.name)}` : "NVR",
       summary: nvrItem ? nvrSummary(nvrItem, driveItems) : null,
       total: nvrGroupTotal,
       add: nvrItem && hddSlots > 0 && nextFreeBay() ? { label: "+ Add Hard Drive", pick: "drive" } : null,   // hidden when every bay is full
       hint: !nvrItem && camCount > 0 ? `Recommended · ${camCount <= 8 ? "8" : camCount <= 16 ? "16" : "32"}-Channel NVR` : null,
       items: nvrChildren });
-    if (nvrItem) leadRows.push({ key: "disp", title: displayItems.length === 1 ? "Display" : "Displays",
+    // Displays show whenever there is a display record, not only alongside a recorder: the group owns those
+    // rows, so gating the whole group on the NVR hid any display placed before a recorder was picked.
+    if (nvrItem || displayItems.length) leadRows.push({ key: "disp", title: displayItems.length === 1 ? "Display" : "Displays",
       summary: displayItems.length > 0 ? dispSummary(displayItems) : null,
       total: displaysTotal,
       add: displayItems.length < 4 ? { label: "+ Add Display", pick: "display" } : null,
