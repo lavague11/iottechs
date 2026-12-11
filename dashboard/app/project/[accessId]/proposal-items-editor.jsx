@@ -752,10 +752,10 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   // old local predicate filtered EVERY line whose name began with "NVR" out of the list while the group
   // row rendered only the first, so a duplicate recorder was billed with no row anywhere on screen. The
   // NVR SETUP labor line also starts with "NVR" and is a normal flat-list row (isRecorderLine excludes it).
-  const groupedRows = serviceRowPartition(svc).grouped;
+  const groupedRows = customer ? new Set() : serviceRowPartition(svc).grouped;
   const inSysbar = (it) => groupedRows.has(it);
   // ---- Audio system bar: amplifier pick (+ price/cost) and the Rack & Mount add-on ----
-  const soundMode = svc.key === "sound";
+  const soundMode = svc.key === "sound" && !customer;
   const ampModels = soundMode ? catalog.filter((c) => /^Amplifier/i.test(c.name)) : [];
   const ampItem = svc.items.find((it) => it.ampSlot === 1);
   const rackItem = svc.items.find((it) => it.ampSlot === 2);
@@ -928,7 +928,12 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   const svcColor = serviceColor(svc.key);
 
   // Recording-system groups (camera service only). Each collapses to one numbered summary line.
-  const camMode = svc.key === "camera";
+  // ITEMISED FOR THE CUSTOMER. The grouped NVR / Displays / Amp bars are an EDITING affordance — you pick
+  // a recorder and fill its bays — so they belong to the staff builder. The customer's proposal lists every
+  // piece of equipment as its own row, exactly as the PDF does, so the document and the screen read the
+  // same list instead of one nesting what the other itemises. With camMode/soundMode off there are no group
+  // rows and no owned rows, so serviceRowPartition hands every item to the flat list (see groupedRows).
+  const camMode = svc.key === "camera" && !customer;
   const driveItems = camMode ? svc.items.filter((it) => it.slot != null) : [];
   const displayItems = camMode ? svc.items.filter((it) => it.displaySlot != null) : [];
   // Displays are add-on-demand: show 1 by default, reveal more with "+ Add display" (or as many as are filled).

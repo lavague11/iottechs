@@ -999,6 +999,11 @@ const lineTotal = (it) => (+it.qty || 0) * (+it.price || 0);
 export const INFRA_RE = /\b(nvr|dvr|recorder|poe|switch|amplifier|amp|controller|head[\s-]?end|hub|gateway|router|modem|bridge|rack|patch\s*panel|control\s*panel|monitor|display|screen|tv|storage|drive|hdd)\b/i;
 export function lineRole(it) {
   if (it?.sub && it.sub.length) return "endpoint";           // a camera install block = a camera endpoint
+  // A row that lives in a system BAY (a drive slot, a display bay, the amp bay) is infrastructure by
+  // construction, whatever it is called. Without this, a display bay holding "Customer Provided" matches
+  // no infrastructure keyword and takes the next ENDPOINT number — so the customer's list and the PDF
+  // both read it as camera #5.
+  if (it?.slot != null || it?.displaySlot != null || it?.ampSlot != null) return "infrastructure";
   const n = (it?.baseName && it.baseName !== "__custom__") ? it.baseName : (it?.name || "");
   return INFRA_RE.test(n) ? "infrastructure" : "endpoint";
 }

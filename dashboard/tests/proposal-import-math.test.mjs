@@ -21,7 +21,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
   surveyToImport, svcSubtotal, itemTotal, isRecorderLine, recorderItem, serviceRowPartition,
-  ensureOneRecorder, ensureNvrSetup, cameraBaselineItems,
+  ensureOneRecorder, ensureNvrSetup, cameraBaselineItems, lineRole,
 } from "../lib/proposal.js";
 
 const marker = (kind, extra = {}) => ({ kind, name: null, mode: "in", ...extra });
@@ -151,13 +151,34 @@ test("the partition holds across every service a survey can produce", () => {
 
 test("the builder reads the partition from lib — it keeps no second copy of the rule", () => {
   const editor = readFileSync(new URL("../app/project/[accessId]/proposal-items-editor.jsx", import.meta.url), "utf8");
-  assert.match(editor, /const groupedRows = serviceRowPartition\(svc\)\.grouped;/);
+  assert.match(editor, /const groupedRows = customer \? new Set\(\) : serviceRowPartition\(svc\)\.grouped;/);
   assert.match(editor, /const inSysbar = \(it\) => groupedRows\.has\(it\);/);
+  // The customer's proposal ITEMISES, like the PDF: no group rows, so every row is a flat row and the
+  // document and the screen read the same list. The grouping is an editing affordance for staff.
+  assert.match(editor, /const camMode = svc\.key === "camera" && !customer;/);
+  assert.match(editor, /const soundMode = svc\.key === "sound" && !customer;/);
   assert.match(editor, /const nvrItem = recorderItem\(svc\);/);
   assert.ok(!/\/\^NVR\/\.test\(it\.name/.test(editor), "the local name-prefix predicate is gone");
   // The group must render every drive it owns, and displays must not be gated on the recorder.
   assert.match(editor, /const driveChildren = driveItems\.map/);
   assert.match(editor, /if \(nvrItem \|\| displayItems\.length\) leadRows\.push\(\{ key: "disp"/);
+});
+
+test("a row in a system bay never takes a camera's number", () => {
+  // Endpoint numbers mean "this is camera #N". A display bay holding "Customer Provided" matches no
+  // infrastructure keyword, so it used to take the next number — in the PDF and on screen alike — and
+  // every camera after it read one too high.
+  assert.equal(lineRole({ name: "Customer Provided", baseName: "Customer Provided", displaySlot: 2 }), "infrastructure");
+  assert.equal(lineRole({ name: "4TB Storage Drive", slot: 1 }), "infrastructure");
+  assert.equal(lineRole({ name: "Rack & Mount", ampSlot: 2 }), "infrastructure");
+  assert.equal(lineRole({ name: "NVR (16-Channel)" }), "infrastructure");
+  // A camera block is still an endpoint, and so is a plain speaker.
+  assert.equal(lineRole({ name: "Front Door Camera", sub: [{ name: "Camera" }] }), "endpoint");
+  assert.equal(lineRole({ name: "Ceiling Speaker" }), "endpoint");
+  // Imported cameras number 1..N with the recorder and the display bay skipped.
+  const svc = camSvc(surveyToImport(plan(...cams(3), marker("nvr"), marker("disp"))));
+  const nums = (svc.items || []).filter((it) => lineRole(it) === "endpoint");
+  assert.equal(nums.length, 3, "three cameras, and nothing else numbered");
 });
 
 test("a manual import on top of the service baseline leaves one recorder", () => {
