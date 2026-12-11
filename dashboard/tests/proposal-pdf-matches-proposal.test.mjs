@@ -228,9 +228,11 @@ test("a survey import STORES the head end first, not just renders it that way", 
     { kind: "nvr", name: "Rack" }, { kind: "disp", name: "TV" }, { kind: "poe", name: "Closet" },
   ] }] }).find((g) => g.key === "camera");
   const names = svc.items.map((it) => it.name);
-  assert.equal(names[0], "NVR (8-Channel)", "the recorder, which used to land after both cameras");
-  assert.equal(names[1], "Customer Provided", "then the display bay, which used to land last of all");
-  assert.ok(/Camera/.test(names[2]) && /Camera/.test(names[3]));
+  assert.deepEqual(names.slice(0, 4),
+    ["NVR (8-Channel)", "4TB Storage Drive", "NVR Setup", "Customer Provided"],
+    "the whole head end, in the same order the manual baseline builds it — the recorder used to land " +
+    "after both cameras and the display bay last of all");
+  assert.ok(/Camera/.test(names[4]) && /Camera/.test(names[5]));
 });
 
 test("the PDF prints the head end above the camera locations", () => {

@@ -1012,10 +1012,23 @@ export function surveyToImport(survey, floorIndex) {
   // One recorder per camera service, belt and braces: the derived line above is already the only one this
   // function emits, but the invariant is cheap and this is where imported items are assembled.
   if (byService.camera) {
-    byService.camera.items = ensureOneRecorder(byService.camera.items);
+    const cam = byService.camera;
+    cam.items = ensureOneRecorder(cam.items);
+    // A recorder is not a recording system. Adding Security Cameras BY HAND seeds a 4TB drive in bay 1 and
+    // the NVR Setup labour (cameraBaselineItems); an import seeded neither — so a surveyed job quoted a
+    // recorder with no disk in it, and nobody was paid to seat, format and commission it. The same two
+    // lines, from the same builders, only when there IS a recorder and only when the import did not
+    // already produce them. The capacity matches the manual baseline (4TB in bay 1) rather than guessing
+    // from the camera count; the office changes it in the NVR group, which is capacity-gated by the
+    // recorder's bays.
+    if (recorderItem(cam) && !cam.items.some((it) => it.slot != null)) {
+      cam.items.push({ id: newItemId(), name: "4TB Storage Drive", qty: 1, price: px("4TB Storage Drive"),
+        cost: 0, slot: 1, ...catalogStampFor("4TB Storage Drive", "camera") });
+    }
+    cam.items = ensureNvrSetup(cam.items, book);   // exactly one, and none at all without a recorder
     // Stored in the canonical order too, not only presented in it — the recorder, drives and displays are
     // appended after the cameras above, which is how the document came to list the base of the system last.
-    byService.camera.items = orderServiceItems(byService.camera);
+    cam.items = orderServiceItems(cam);
   }
 
   const out = Object.values(byService);

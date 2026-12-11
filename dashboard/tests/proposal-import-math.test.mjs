@@ -36,8 +36,9 @@ test("an NVR marker beside cameras never adds a second recorder (the Food Street
   const svc = camSvc(surveyToImport(plan(...cams(4), marker("nvr", { name: "Office Rack" }))));
   assert.equal(recorders(svc).length, 1, "one recorder, not the derived one PLUS the marker's");
   assert.equal(recorders(svc)[0].name, "NVR (8-Channel)", "sized to 4 cameras, not hardcoded 16-Channel");
-  // The $300 line is what the customer was charged twice over.
-  assert.equal(svcSubtotal(svc), 1350);
+  // 4 camera blocks at $300 + the $150 recorder + its $180 drive + $100 NVR Setup. The $300 line that
+  // used to sit on top of this is what the customer was charged twice over.
+  assert.equal(svcSubtotal(svc), 4 * 300 + 150 + 180 + 100);
   assert.ok(!(svc.items || []).some((it) => it.name === "NVR (16-Channel)"));
 });
 
@@ -214,8 +215,9 @@ test("an outlet marked on the plan reaches the office instead of vanishing", () 
     ...cams(2), marker("outlet"), marker("outlet"), marker("hazard"), marker("important"),
   ));
   const all = groups.flatMap((g) => g.items || []);
-  // Annotations are never equipment: no line, no price, no change to the total.
-  assert.equal(svcSubtotal(camSvc(groups)), 2 * 300 + 150);
+  // Annotations are never equipment: no line, no price, no change to the total (2 cameras + the
+  // recorder, its drive and the setup labour).
+  assert.equal(svcSubtotal(camSvc(groups)), 2 * 300 + 150 + 180 + 100);
   assert.ok(!all.some((it) => /outlet|hazard|important/i.test(it.name)));
   const note = groups[0].note || "";
   assert.match(note, /2 outlets/);
@@ -274,4 +276,67 @@ test("the import never emits a $0 equipment row with nothing under it", () => {
     const bare = !(it.sub || []).length;
     if (bare) assert.ok(+it.price > 0, `placeholder row: ${it.name} at $${it.price}`);
   });
+});
+
+// ---- a recorder is not a recording system -----------------------------------------------------------
+// Adding Security Cameras BY HAND seeds a 4TB drive in bay 1 and the NVR Setup labour
+// (cameraBaselineItems). An import seeded neither, so a surveyed job quoted a recorder with no disk in it
+// and nobody was paid to seat, format and commission it. Same two lines, same builders.
+
+test("an imported camera service gets the drive and the setup labour, like the manual one", () => {
+  const svc = camSvc(surveyToImport(plan(...cams(5))));
+  const drive = (svc.items || []).find((it) => it.slot != null);
+  assert.ok(drive, "a disk in the recorder");
+  assert.equal(drive.name, "4TB Storage Drive");
+  assert.equal(drive.slot, 1, "bay 1");
+  assert.equal(itemTotal(drive), 180, "the catalog price, not a literal");
+  assert.ok(drive.catalogItemId, "carries the catalog stamp, like every other seeded line");
+
+  const setup = (svc.items || []).filter((it) => it.nvrSetup);
+  assert.equal(setup.length, 1, "exactly one NVR Setup line");
+  assert.equal(itemTotal(setup[0]), 100);
+  assert.equal(isRecorderLine(setup[0]), false, "and it is still not the recorder");
+
+  // The RECORDING SYSTEM an import produces now matches the one the manual path builds, line for line.
+  const recBand = (items) => items.filter((it) => isRecorderLine(it) || it.slot != null || it.nvrSetup).map((it) => it.name);
+  assert.deepEqual(recBand(svc.items), recBand(ensureNvrSetup(cameraBaselineItems())));
+  // The DISPLAY bay deliberately still differs: adding the service by hand pre-sets one to "Customer
+  // Provided", but an import must not invent a monitor the surveyor never placed on the plan. A `disp`
+  // marker is what creates a bay (tests above), and this survey had none.
+  assert.ok(cameraBaselineItems().some((it) => it.displaySlot != null), "the manual baseline seeds a bay");
+  assert.ok(!(svc.items || []).some((it) => it.displaySlot != null), "the import does not");
+});
+
+test("no recorder means no drive and no setup line", () => {
+  // A sound-only or alarm-only survey has no camera service at all; a camera service with no recorder
+  // (not reachable from the import today, but the invariant is the point) gets neither line.
+  const sound = surveyToImport(plan(marker("spk"), marker("spk")));
+  assert.equal(camSvc(sound), undefined);
+  assert.deepEqual(ensureNvrSetup([{ id: "c", name: "Front Camera", sub: [{ name: "Camera", qty: 1, price: 70 }] }])
+    .filter((it) => it.nvrSetup), [], "no NVR, no setup");
+});
+
+test("a recorder-only plan is equipped too, and a multi-floor import still gets exactly one of each", () => {
+  const only = camSvc(surveyToImport(plan(marker("nvr"))));
+  assert.ok((only.items || []).find((it) => it.slot != null), "the fallback recorder gets a disk as well");
+  assert.equal((only.items || []).filter((it) => it.nvrSetup).length, 1);
+
+  const multi = camSvc(surveyToImport({ floors: [
+    { markers: [...cams(4), marker("nvr")] },
+    { markers: [...cams(6), marker("nvr")] },
+  ] }));
+  assert.equal(recorders(multi).length, 1, "one recorder across both floors");
+  assert.equal((multi.items || []).filter((it) => it.slot != null).length, 1, "one drive");
+  assert.equal((multi.items || []).filter((it) => it.nvrSetup).length, 1, "one setup line");
+  assert.equal(recorders(multi)[0].name, "NVR (16-Channel)", "sized to all 10 cameras");
+});
+
+test("re-importing does not stack a second drive or a second setup line", () => {
+  // The builder's manual merge dedupes by name and then re-sorts; the drive and the setup line are
+  // name-identical to the ones already there, so neither can double up.
+  const first = camSvc(surveyToImport(plan(...cams(3)))).items;
+  const again = camSvc(surveyToImport(plan(...cams(3)))).items;
+  const have = new Set(first.map((it) => it.name));
+  const fresh = again.filter((it) => !have.has(it.name));
+  assert.deepEqual(fresh.filter((it) => it.slot != null || it.nvrSetup), [], "nothing new to add");
 });
