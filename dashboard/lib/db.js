@@ -9,6 +9,7 @@ import { normalizePhone, normalizeEmail, phoneKey, rankCustomers } from "./crm.j
 import { sanitizeDiagnosis, stableJson, devicesFromCameras, emptyDiagnosis, proposalScopeLines } from "./svc-model.js";
 import { normalizeCategory as _normalizeExpenseCategory } from "./expense-model.js";
 import { SVC_STATUSES, SVC_STATUS_ALIAS, svcStatusLabel, svcAutoAdvance } from "./svc-status.js";
+import { TICKET_STATUS_ALIAS, TICKET_DONE_SQL, ticketStatusKey, ticketIsOpen, ticketNext, makeTicketNo } from "./ticket-status.js";
 import { missingReqs, nextStageOf, AUTO_STAGES, MASTER_ORDER } from "./stage-flow.js";
 import { isStampableCompletionDate } from "./completion-date.js";
 import { toolHasData, toolFingerprint, survey2CameraCount, installAppointmentConfirmed } from "./tool-data.js";
@@ -767,6 +768,35 @@ function init() {
       created_at  TEXT DEFAULT (datetime('now'))
     )
   `);
+  // The number a customer quotes, the stamps the status ladder owns, and the Pending clock's two
+  // columns (docs/ticketing.md §3–5, §11). All additive; no column dropped, no row rewritten except
+  // the one-time status normalization below. The clock's SWEEP is a later phase — these stamps exist
+  // from the start so a ticket is never in a state its timestamps contradict.
+  {
+    const tkCols = db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
+    for (const [col, ddl] of [
+      ["ticket_no",      "TEXT"],              // "TKT-1001"
+      ["awaiting_since", "TEXT"],              // stamped on entering `pending`, cleared on leaving it
+      ["pending_round",  "INTEGER DEFAULT 0"], // each round of "we asked" gets its own nudge + closure
+      ["first_reply_at", "TEXT"],              // first-response time, for the office
+      ["solved_at",      "TEXT"],
+      ["closed_at",      "TEXT"],
+      ["close_reason",   "TEXT"],              // answered | no_response | duplicate | withdrawn
+    ]) if (!tkCols.includes(col)) db.exec(`ALTER TABLE tickets ADD COLUMN ${col} ${ddl}`);
+    const tmCols = db.prepare("PRAGMA table_info(ticket_messages)").all().map((c) => c.name);
+    // An internal note is staff-only and never emails the customer (docs/ticketing.md §7).
+    if (!tmCols.includes("internal")) db.exec("ALTER TABLE ticket_messages ADD COLUMN internal INTEGER NOT NULL DEFAULT 0");
+
+    // One-time normalization: the keys the first release stored → the canonical ladder.
+    for (const [from, to] of Object.entries(TICKET_STATUS_ALIAS)) db.prepare("UPDATE tickets SET status = ? WHERE status = ?").run(to, from);
+    // Back-fill numbers. Derived from the id, so it is stable, unique and needs no second counter.
+    db.exec("UPDATE tickets SET ticket_no = 'TKT-' || (1000 + id) WHERE ticket_no IS NULL OR ticket_no = ''");
+    db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_tickets_no ON tickets(ticket_no)");
+    // Tickets already finished before these stamps existed: take the last touch rather than invent a
+    // time. `close_reason` stays NULL — we genuinely do not know why they were closed.
+    db.exec("UPDATE tickets SET solved_at = updated_at WHERE status = 'solved' AND solved_at IS NULL");
+    db.exec("UPDATE tickets SET closed_at = updated_at WHERE status = 'closed' AND closed_at IS NULL");
+  }
   // ---- Service calls (TRACE) ----
   // A service call is its OWN entity, not a project. Own SVC#### id series, own stage flow, its own
   // PIN gate. Add-on cameras still become projects; this is the fault-report / diagnostic / billing
@@ -4620,7 +4650,8 @@ export function closeProject(accessId, { reason = "", kind = "manual", byName = 
 export function reopenProject(accessId, byName = "System") {
   db.prepare("UPDATE projects SET lost_at = NULL, lost_reason = NULL, lost_kind = NULL, lost_prev_stage = NULL, reopened_at = datetime('now','localtime'), reopened_by = ? WHERE access_id = ? COLLATE NOCASE")
     .run(String(byName || "System"), String(accessId));
-  db.prepare("UPDATE tickets SET status = 'closed', updated_at = datetime('now') WHERE access_id = ? COLLATE NOCASE AND status NOT IN ('closed','resolved') AND subject LIKE 'Reopen request%'").run(String(accessId));
+  db.prepare(`UPDATE tickets SET status = 'closed', closed_at = datetime('now'), close_reason = 'withdrawn', updated_at = datetime('now')
+               WHERE access_id = ? COLLATE NOCASE AND status NOT IN ${TICKET_DONE_SQL} AND subject LIKE 'Reopen request%'`).run(String(accessId));
   const pr = getActiveProposal(accessId);
   if (pr && pr.status === "accepted" && !pr.signed_name) {
     const deadline = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 19).replace("T", " ");
@@ -4919,7 +4950,7 @@ export function getTickets() {
            (SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id = t.id) AS message_count
     FROM tickets t
     LEFT JOIN projects p ON p.access_id = t.access_id COLLATE NOCASE
-    ORDER BY (t.status = 'closed') ASC, t.updated_at DESC, t.id DESC
+    ORDER BY (t.status IN ('solved','closed','resolved')) ASC, t.updated_at DESC, t.id DESC
   `).all().map(decorateTicket);
 }
 
@@ -4927,7 +4958,7 @@ export function getTickets() {
 // tapping Reopen twice doesn't stack duplicates.
 export function hasOpenReopenTicket(accessId) {
   const row = db.prepare(
-    "SELECT 1 FROM tickets WHERE access_id = ? COLLATE NOCASE AND status NOT IN ('closed','resolved') AND subject LIKE 'Reopen request%' LIMIT 1"
+    `SELECT 1 FROM tickets WHERE access_id = ? COLLATE NOCASE AND status NOT IN ${TICKET_DONE_SQL} AND subject LIKE 'Reopen request%' LIMIT 1`
   ).get(String(accessId));
   return !!row;
 }
@@ -4943,18 +4974,23 @@ export function getTicketById(id) {
   return { ...decorateTicket(t), messages };
 }
 
-export function createTicket({ access_id, subject, priority, opened_by_id, opened_by_name, opened_by_role, assignee_id, assignee_name, audience, body }) {
+export function createTicket({ access_id, subject, status, priority, opened_by_id, opened_by_name, opened_by_role, assignee_id, assignee_name, audience, body }) {
+  // Staff- and system-opened tickets land in `open`: somebody on this side already knows about it.
+  // A customer-opened ticket passes "new" — nobody has answered it yet (docs/ticketing.md §4).
   const info = db.prepare(`
-    INSERT INTO tickets (access_id, subject, priority, opened_by_id, opened_by_name, opened_by_role, assignee_id, assignee_name, audience)
-    VALUES (?,?,?,?,?,?,?,?,?)
+    INSERT INTO tickets (access_id, subject, status, priority, opened_by_id, opened_by_name, opened_by_role, assignee_id, assignee_name, audience)
+    VALUES (?,?,?,?,?,?,?,?,?,?)
   `).run(
-    access_id || null, String(subject || "").trim() || "Ticket", priority || "medium",
+    access_id || null, String(subject || "").trim() || "Ticket", ticketStatusKey(status || "open"), priority || "medium",
     opened_by_id || null, opened_by_name || null, opened_by_role || null,
     assignee_id || null, assignee_name || null,
     audience || "admin,manager,tech,customer"
   );
   const id = Number(info.lastInsertRowid);
-  if (body && String(body).trim()) addTicketMessage(id, { author_id: opened_by_id, author_name: opened_by_name, author_role: opened_by_role, body });
+  db.prepare("UPDATE tickets SET ticket_no = ? WHERE id = ?").run(makeTicketNo(id), id);
+  // The opening body is the request itself, not a reply to it: `opening` keeps it off the ladder
+  // and out of first_reply_at.
+  if (body && String(body).trim()) addTicketMessage(id, { author_id: opened_by_id, author_name: opened_by_name, author_role: opened_by_role, body, opening: true });
   return id;
 }
 
@@ -6145,15 +6181,39 @@ export function addSvcPayment(svcId, { amount, method, note, paidAt }, byName) {
   return getSvcPayments(svcId);
 }
 
+// Ticket field writes, plus the stamps the status ladder owns (docs/ticketing.md §4-5). The ladder
+// is SERVER-OWNED: a caller asks for a status, this decides what that means for the clock and the
+// closure stamps, so no surface can leave a ticket in a state its own timestamps contradict.
 export function updateTicket(id, fields) {
+  const cur = db.prepare("SELECT status, pending_round FROM tickets WHERE id = ?").get(Number(id));
+  if (!cur) return;
   const sets = [], vals = [];
-  for (const k of ["subject", "status", "priority", "assignee_id", "assignee_name", "audience"]) {
-    if (fields[k] !== undefined) { sets.push(`${k} = ?`); vals.push(fields[k]); }
+  const put = (col, v) => { sets.push(`${col} = ?`); vals.push(v); };
+  for (const k of ["subject", "priority", "assignee_id", "assignee_name", "audience"]) {
+    if (fields[k] !== undefined) put(k, fields[k]);
+  }
+  if (fields.status !== undefined) {
+    const from = ticketStatusKey(cur.status), to = ticketStatusKey(fields.status);
+    put("status", to);
+    if (to !== from) {
+      // Entering `pending` starts a round of its own, so a second request for information gets its
+      // own nudge and its own closure. Leaving `pending` cancels the clock outright.
+      if (to === "pending") { put("awaiting_since", "__now__"); put("pending_round", Number(cur.pending_round || 0) + 1); }
+      else if (from === "pending") put("awaiting_since", null);
+      if (to === "solved") put("solved_at", "__now__");
+      if (to === "closed") { put("closed_at", "__now__"); put("close_reason", fields.close_reason || null); }
+      // Reopened: the finish stamps would now be lying about the state, so they go.
+      if (to === "new" || to === "open" || to === "pending") { put("solved_at", null); put("closed_at", null); put("close_reason", null); }
+    } else if (fields.close_reason !== undefined && to === "closed") put("close_reason", fields.close_reason || null);
   }
   if (!sets.length) return;
-  sets.push("updated_at = datetime('now')");
-  vals.push(Number(id));
-  db.prepare(`UPDATE tickets SET ${sets.join(", ")} WHERE id = ?`).run(...vals);
+  // "__now__" is a sentinel for the column default's own clock, so every stamp on a ticket comes
+  // from SQLite rather than from whichever machine called this.
+  const sql = sets.map((sq, i) => (vals[i] === "__now__" ? sq.replace(" = ?", " = datetime('now')") : sq));
+  const bind = vals.filter((v) => v !== "__now__");
+  sql.push("updated_at = datetime('now')");
+  bind.push(Number(id));
+  db.prepare(`UPDATE tickets SET ${sql.join(", ")} WHERE id = ?`).run(...bind);
 }
 
 // Archive a ticket (with its messages folded into the payload) then remove it. Admin/manager only —
@@ -6171,9 +6231,26 @@ export function deleteTicket(id, actor) {
   return { ok: true };
 }
 
-export function addTicketMessage(ticketId, { author_id, author_name, author_role, body }) {
-  db.prepare("INSERT INTO ticket_messages (ticket_id, author_id, author_name, author_role, body) VALUES (?,?,?,?,?)")
-    .run(Number(ticketId), author_id || null, author_name || null, author_role || null, String(body || "").trim());
+const TICKET_STAFF_ROLES = new Set(["admin", "manager", "sales", "tech"]);
+
+// Post to a ticket thread. `internal` = a staff-only note: it never moves the ladder, never touches
+// the Pending clock and never reaches the customer (docs/ticketing.md §7) — that distinction is the
+// whole point of the flag. `ask` marks a public staff reply as a request for information, which is
+// what puts the ball in the customer's court. `opening` is the request itself, not a reply to it.
+export function addTicketMessage(ticketId, { author_id, author_name, author_role, body, internal = 0, ask = false, opening = false }) {
+  const t = db.prepare("SELECT status, first_reply_at FROM tickets WHERE id = ?").get(Number(ticketId));
+  const note = internal ? 1 : 0;
+  db.prepare("INSERT INTO ticket_messages (ticket_id, author_id, author_name, author_role, body, internal) VALUES (?,?,?,?,?,?)")
+    .run(Number(ticketId), author_id || null, author_name || null, author_role || null, String(body || "").trim(), note);
+  if (t && !note && !opening) {
+    const staff = TICKET_STAFF_ROLES.has(String(author_role || ""));
+    const next = ticketNext(t.status, staff ? (ask ? "staff_ask" : "staff_reply") : "customer_reply");
+    if (next) updateTicket(ticketId, { status: next });
+    if (staff && !t.first_reply_at) db.prepare("UPDATE tickets SET first_reply_at = datetime('now') WHERE id = ?").run(Number(ticketId));
+    // A public staff reply while the ticket stays pending re-stamps the clock: giving the customer
+    // more information gives them fresh time to answer it.
+    if (staff && !next && ticketStatusKey(t.status) === "pending") db.prepare("UPDATE tickets SET awaiting_since = datetime('now') WHERE id = ?").run(Number(ticketId));
+  }
   db.prepare("UPDATE tickets SET updated_at = datetime('now') WHERE id = ?").run(Number(ticketId));
 }
 
@@ -6238,7 +6315,7 @@ export function getNotificationFeed(userId, role) {
     for (const w of getPendingWorkOrders().slice(0, 40))
       out.push({ key: "w" + w.id, source: "live", group: "action", icon: "blue", title: `Work order to review — #${w.project_access_id}`, body: w.submitted_by_name ? `Submitted by ${w.submitted_by_name}` : "", link: `/project/${w.project_access_id}`, at: w.created_at });
     // 3) Open tickets.
-    for (const t of getTickets().filter((t) => t.status !== "closed" && t.status !== "resolved").slice(0, 40))
+    for (const t of getTickets().filter((t) => ticketIsOpen(t.status)).slice(0, 40))
       out.push({ key: "t" + t.id, source: "live", group: "tickets", icon: "red", title: `${t.priority === "urgent" ? "Urgent ticket" : "Ticket"} — ${t.subject}`, body: [t.project_customer, t.assignee_name ? `→ ${t.assignee_name}` : "Unassigned"].filter(Boolean).join(" · "), link: `/tickets/${t.id}`, at: t.updated_at || t.created_at });
     // 4) Recent activity — the ops feed. Sign-in / sign-out / PIN-access are pure audit noise (they
     // flooded the feed and buried real leads), so they are NOT surfaced here; they remain in the audit

@@ -6,6 +6,8 @@
 // order (projects first) with a per-group cap. Ranking favors direct entity hits (exact id/name,
 // phone/email) over weak address/partial matches, so "0050" lands on ASC0050 and "nobo" on Nobo.
 
+import { ticketStatusLabel } from "./ticket-status.js";
+
 const digits = (s) => String(s || "").replace(/\D/g, "");
 const lc = (s) => String(s || "").trim().toLowerCase();
 
@@ -74,12 +76,14 @@ export function searchEntities({ q, projects = [], proposals = [], tickets = [],
       href: `/project/${pr.project_access_id}?open=proposal` });
   }
 
+  // A ticket is found by its NUMBER as well as its text: the customer quotes "TKT-1001" (or just
+  // "1001") on the phone, and that has to land on the ticket the way "0050" lands on ASC0050.
   for (const t of tickets) {
-    const s = scoreFields(ql, qd, { name: t.subject, text: `${t.subject || ""} ${t.project_customer || ""}` });
+    const s = scoreFields(ql, qd, { id: t.ticket_no, name: t.subject, text: `${t.subject || ""} ${t.project_customer || ""}` });
     const s2 = scoreFields(ql, qd, { name: t.project_customer });
     const sc = Math.max(s, s2 - 4);
     if (sc > 0) out.push({ type: "ticket", score: sc, id: t.id, title: t.subject || "Ticket",
-      subtitle: [t.project_customer, t.status, t.priority].filter(Boolean).join(" · "),
+      subtitle: [t.ticket_no, t.project_customer, ticketStatusLabel(t.status), t.priority].filter(Boolean).join(" · "),
       href: `/tickets/${t.id}` });
   }
 

@@ -1,6 +1,7 @@
 import { notFound, redirect } from "next/navigation";
 import { getTicketById, getAllUsers } from "../../../lib/db";
 import { getSessionUser, getNotifSummary } from "../../../lib/session";
+import { sanitizeTicket } from "../../../lib/ticket-status";
 import TicketDetailClient from "./ticket-detail-client";
 
 export default async function TicketDetailPage({ params }) {
@@ -8,7 +9,9 @@ export default async function TicketDetailPage({ params }) {
   const user   = await getSessionUser();
   const alerts = getNotifSummary(user.id);
 
-  const ticket = getTicketById(id);
+  // Internal notes are STRIPPED here, server-side, before the thread is serialized to the client —
+  // a reader who may not see them never receives them (docs/ticketing.md §7).
+  const ticket = sanitizeTicket(getTicketById(id), user.role);
   if (!ticket) notFound();
 
   const canView = ["admin", "manager"].includes(user.role)

@@ -3,8 +3,9 @@
 Customer-facing support tickets: a number the customer can quote, a thread they can follow by email, files
 on both sides, and a Pending clock that nudges once and then closes rather than letting a request rot.
 
-Decided with the owner, 2026-12-11. Status: **spec — nothing below is built yet** except where marked
-_exists_. Repo is the source of truth; the Vault copy is a mirror.
+Decided with the owner, 2026-12-11. Status: **phases 1–2 built** (§12); §3–4, §7 and the clock's stamps
+are live, the sweep and everything from §6 on is still spec. Marked _exists_ = was already there before
+this document. Repo is the source of truth; the Vault copy is a mirror.
 
 ---
 
@@ -59,8 +60,10 @@ document, invoice). Nothing about it changes. The ticket is the conversation; th
 
 `TKT-1001`, plain sequential, starting at 1001 so the first real ticket does not read as a test.
 
-- New column `tickets.ticket_no TEXT UNIQUE`, assigned at insert from a counter (same shape as
-  `makeSvcId`'s counter, decimal rather than base36 — a customer reads this one aloud on the phone).
+- New column `tickets.ticket_no TEXT`, unique index, assigned at insert. **Built as `1000 + id`**
+  (`makeTicketNo`) rather than a second counter: same decimal shape as `makeSvcId`'s but derived from the
+  row, so it is unique and monotone with nothing to keep in step. A gap in the series means an archived
+  ticket — which is the truth, and preferable to two numbers that can drift apart.
 - `lib/doc-filename.js` stays the only place a download is named; a ticket export uses the number as its
   `fileBase` the same way a project does.
 - Back-fill: existing rows get numbers in `id` order on migration, so no ticket is without one.
@@ -81,7 +84,9 @@ ONE canonical model, in the shape of `lib/svc-status.js`. New file `lib/ticket-s
 | `solved` | we consider it done, customer may still reopen | nobody | no |
 | `closed` | terminal | nobody | no |
 
-Migration: the existing `resolved` value maps to `solved`; `open` and `closed` carry over unchanged.
+Migration: the stored `resolved` maps to `solved` and `in_progress` to `open` (the old UI offered both);
+`open` and `closed` carry over unchanged. `TICKET_STATUS_ALIAS` in `lib/ticket-status.js` is that map, and
+it stays after the one-time `UPDATE` so a row written by an older build still reads correctly.
 
 Transitions:
 
@@ -201,9 +206,13 @@ the existing customer sends do.
 - `internal = 1` — visible to staff only, never emailed, never in the customer's thread. Server-side
   stripped from any customer read, not merely hidden in the UI (project rule 4: sanitize, don't CSS-hide).
 - `internal = 0` — the public conversation; emails the customer (send 3).
-- The composer makes the choice unmissable, because getting it wrong is a real-world harm: a visibly
-  different background and a one-word label, with the public reply as the default so an internal note is
-  always a deliberate act.
+- The composer makes the choice unmissable, because getting it wrong is a real-world harm. Built as ONE
+  three-mode control — `Reply · Ask · Note` — with Reply the default, the compose area tinted while Note
+  is selected, and the note's own bubble hatched and tagged in the thread. `Ask` is the public reply that
+  is a request for information, and so the only thing in the UI that starts the clock.
+- A note is **refused** for a role without `ticket.internal.write`, never silently downgraded to a public
+  reply: a note its author believed was private, landing in the customer's thread, is the exact harm the
+  flag exists to prevent. The customer is not notified that a note exists either.
 
 The existing `audience` CSV stays as the ticket-level role gate and is unchanged.
 
@@ -267,6 +276,11 @@ in `service` that becomes a service call hands its category over at conversion.
 
 ## 11. Schema delta, in one place
 
+Shipped in phase 1: `ticket_no`, `awaiting_since`, `pending_round`, `first_reply_at`, `solved_at`,
+`closed_at`, `close_reason`, and `ticket_messages.internal` (phase 2). The clock's two columns went in
+with the rest so a ticket is never in a state its own timestamps contradict — only the SWEEP waits for
+phase 5. `category`, the `requester_*` trio and `service_call_id` wait for the phase that reads them.
+
 ```sql
 -- tickets
 ALTER TABLE tickets ADD COLUMN ticket_no      TEXT;      -- "TKT-1001", unique, back-filled
@@ -297,10 +311,12 @@ dropped and no row is rewritten.
 
 Each phase ends shippable, with `npm test` and `npm run build` green.
 
-1. **Numbers and status.** `ticket_no` + back-fill, `lib/ticket-status.js`, `resolved → solved`,
-   `closed_at` / `close_reason`, the number in global search. No behaviour change beyond the ladder.
-2. **Internal notes.** `internal` column, server-side stripping, the composer. Before any customer can
-   read a thread, so nothing internal is ever exposed.
+1. **Numbers and status.** ✅ `ticket_no` + back-fill, `lib/ticket-status.js`, `resolved → solved`,
+   `closed_at` / `close_reason`, the number in global search (a closed ticket is reachable by its number
+   even though it is otherwise out of the results). The ladder is server-owned in `db.js`:
+   `updateTicket` decides what a status means for the stamps, `addTicketMessage` moves it on events.
+2. **Internal notes.** ✅ `ticket_messages.internal`, `sanitizeTicket` stripping server-side before the
+   thread is serialized, `ticket.internal.view` / `.write` in `roles.js`, the three-mode composer.
 3. **Customer intake.** Portal form + public form, requester columns, the read-back grant (§9), rate limit.
 4. **Email.** Sends 1–4 behind the existing dormancy. `ticket_events` lands here as the claim ledger.
 5. **The Pending clock.** `lib/ticket-sweep.js`, boot scheduler, `/api/cron/tickets`, nudge + auto-close,
@@ -308,8 +324,9 @@ Each phase ends shippable, with `npm test` and `npm run build` green.
 6. **Attachments.** `ticket_attachments`, the `ticket` media kind, the customer upload grant, the serve gate.
 7. **Ticket → service call.** Conversion, both-way link, category hand-over, shared closure.
 
-Phases 1–2 are the ones to do first whatever happens next: they are cheap, they are pure gain, and phase 3
-is unsafe without phase 2.
+Phases 1–2 are done — they were cheap, pure gain, and phase 3 was unsafe without phase 2. Tests:
+`tests/ticket-status.test.mjs`. Phase 3 is the next one, and it is the first that lets anyone outside the
+office create or read a ticket.
 
 ---
 

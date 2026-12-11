@@ -1,6 +1,7 @@
 import { getSessionUser } from "../../../lib/session";
 import { getVisibleJobs, getTickets, listServiceCalls, getStaffUsers, getRecentProjectIdsForUser, listProposalsForSearch } from "../../../lib/db";
 import { searchEntities } from "../../../lib/search";
+import { parseTicketNo } from "../../../lib/ticket-status";
 
 export const dynamic = "force-dynamic";
 
@@ -30,7 +31,10 @@ export async function GET(req) {
 
   // Role-scoped inputs — only what each role is allowed to see.
   const projects = getVisibleJobs(user.id, role);   // already restricted per role
-  let tickets = getTickets().filter((t) => t.status !== "closed");
+  // A closed ticket stays out of the general search, but it is still reachable BY ITS NUMBER —
+  // quoting "TKT-1001" is exactly the case where the office needs the finished one.
+  const byNo = parseTicketNo(q);
+  let tickets = getTickets().filter((t) => t.status !== "closed" || (byNo && t.ticket_no === byNo));
   if (!isMgr) tickets = tickets.filter((t) => (t.audienceList || []).includes(role) || t.assignee_id === user.id || t.opened_by_id === user.id);
   const serviceCalls = (isMgr || role === "tech") ? listServiceCalls() : [];
   const technicians = isMgr ? getStaffUsers().filter((u) => u.role === "tech").map((u) => ({ id: u.id, name: u.name, phone: u.phone, email: u.email })) : [];

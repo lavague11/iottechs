@@ -4,6 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AdminShell from "../components/admin-shell";
+import { ticketStatusLabel, ticketIsOpen, ticketStatusKey, ticketDaysSince } from "../../lib/ticket-status";
 
 function relTime(ts) {
   if (!ts) return "";
@@ -17,7 +18,6 @@ function relTime(ts) {
   const d = Math.round(h / 24);
   return d === 1 ? "Yesterday" : `${d}d ago`;
 }
-const STATUS_LABEL = { open: "Open", in_progress: "In Progress", resolved: "Resolved", closed: "Closed" };
 
 export default function TicketsClient({ user, alerts, tickets }) {
   const [filter, setFilter] = useState("open");
@@ -25,20 +25,22 @@ export default function TicketsClient({ user, alerts, tickets }) {
   const router = useRouter();
   const q = query.trim().toLowerCase();
 
-  const open = tickets.filter((t) => t.status !== "closed" && t.status !== "resolved");
+  const live = tickets.filter((t) => ticketIsOpen(t.status));
   const visible = tickets
     .filter((t) =>
       filter === "all" ? true :
-      filter === "open" ? (t.status !== "closed" && t.status !== "resolved") :
-      filter === "closed" ? (t.status === "closed" || t.status === "resolved") :
-      t.priority === filter && t.status !== "closed")
-    .filter((t) => !q || t.subject.toLowerCase().includes(q) || (t.customer || "").toLowerCase().includes(q));
+      filter === "open" ? ticketIsOpen(t.status) :
+      filter === "closed" ? !ticketIsOpen(t.status) :
+      filter === "new" || filter === "pending" ? ticketStatusKey(t.status) === filter :
+      t.priority === filter && ticketIsOpen(t.status))
+    .filter((t) => !q || t.subject.toLowerCase().includes(q) || (t.customer || "").toLowerCase().includes(q)
+      || (t.ticket_no || "").toLowerCase().includes(q));
 
   const KPI = [
-    { cls: "c-red",    label: "Open Tickets", val: open.length },
-    { cls: "c-amber",  label: "Urgent",       val: open.filter((t) => t.priority === "urgent").length },
-    { cls: "c-purple", label: "In Progress",  val: tickets.filter((t) => t.status === "in_progress").length },
-    { cls: "c-green",  label: "Closed",       val: tickets.filter((t) => t.status === "closed" || t.status === "resolved").length },
+    { cls: "c-red",    label: "Open",    val: live.length },
+    { cls: "c-amber",  label: "Urgent",  val: live.filter((t) => t.priority === "urgent").length },
+    { cls: "c-purple", label: "Pending", val: tickets.filter((t) => ticketStatusKey(t.status) === "pending").length },
+    { cls: "c-green",  label: "Closed",  val: tickets.filter((t) => !ticketIsOpen(t.status)).length },
   ];
 
   return (
@@ -52,7 +54,7 @@ export default function TicketsClient({ user, alerts, tickets }) {
 
         <div className="sec-head">
           <div className="filters">
-            {[["open", "Open"], ["urgent", "Urgent"], ["medium", "Medium"], ["low", "Low"], ["closed", "Closed"], ["all", "All"]].map(([k, lbl]) => (
+            {[["open", "Open"], ["new", "New"], ["pending", "Pending"], ["urgent", "Urgent"], ["closed", "Closed"], ["all", "All"]].map(([k, lbl]) => (
               <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{lbl}</button>
             ))}
           </div>
@@ -65,15 +67,28 @@ export default function TicketsClient({ user, alerts, tickets }) {
               <thead><tr><th>Subject</th><th>Customer</th><th>Opened by</th><th>Assignee</th><th>Priority</th><th>Status</th><th>Updated</th></tr></thead>
               <tbody>
                 {visible.map((t) => {
-                  const closed = t.status === "closed" || t.status === "resolved";
+                  const key = ticketStatusKey(t.status);
+                  const done = !ticketIsOpen(t.status);
+                  // Days only matter where the customer owes us a reply — that is the one state a
+                  // clock runs in, and the one place an age is a call to act rather than trivia.
+                  const waiting = key === "pending" ? ticketDaysSince(t.awaiting_since) : null;
                   return (
-                    <tr key={t.id} style={{ cursor: "pointer", ...(closed ? { opacity: .6 } : {}) }} onClick={() => router.push(`/tickets/${t.id}`)}>
-                      <td><div className="name-cell">{t.subject}</div>{t.message_count > 0 && <div style={{ fontSize: ".74rem", color: "var(--muted)", display: "flex", alignItems: "center", gap: 4 }}><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>{t.message_count}</div>}</td>
+                    <tr key={t.id} style={{ cursor: "pointer", ...(done ? { opacity: .6 } : {}) }} onClick={() => router.push(`/tickets/${t.id}`)}>
+                      <td>
+                        <div className="name-cell">{t.subject}</div>
+                        <div className="tk-sub">
+                          {t.ticket_no && <span className="tk-no">{t.ticket_no}</span>}
+                          {t.message_count > 0 && <span className="tk-mc"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>{t.message_count}</span>}
+                        </div>
+                      </td>
                       <td style={{ color: "var(--muted)" }}>{t.customer}</td>
                       <td style={{ color: "var(--muted)", textTransform: "capitalize" }}>{t.opened_by_name || "—"}<div style={{ fontSize: ".72rem" }}>{t.opened_by_role}</div></td>
                       <td style={{ color: "var(--muted)" }}>{t.assignee_name || "Unassigned"}</td>
                       <td><span className={`tbadge ${t.priority}`} style={{ marginLeft: 0 }}>{t.priority[0].toUpperCase() + t.priority.slice(1)}</span></td>
-                      <td><span className={`chip ${closed ? "done" : t.status === "in_progress" ? "active" : ""}`}>{STATUS_LABEL[t.status] || t.status}</span></td>
+                      <td>
+                        <span className={`chip ${done ? "done" : key === "pending" ? "active" : ""}`}>{ticketStatusLabel(t.status)}</span>
+                        {waiting > 0 && <span className="tk-wait">{waiting}d</span>}
+                      </td>
                       <td style={{ color: "var(--muted)", fontSize: ".82rem" }}>{relTime(t.updated_at)}</td>
                     </tr>
                   );
@@ -83,6 +98,13 @@ export default function TicketsClient({ user, alerts, tickets }) {
           )}
         </div>
       </div>
+
+      <style>{`
+        .apx .tk-sub{display:flex;align-items:center;gap:8px;font-size:.74rem;color:var(--muted)}
+        .apx .tk-no{font-variant-numeric:tabular-nums;letter-spacing:.02em}
+        .apx .tk-mc{display:inline-flex;align-items:center;gap:4px}
+        .apx .tk-wait{margin-left:6px;font-size:.72rem;color:var(--muted);font-variant-numeric:tabular-nums}
+      `}</style>
     </AdminShell>
   );
 }

@@ -2,6 +2,7 @@ import { redirect } from "next/navigation";
 import { getPendingExpenses, getPendingRequests, getPendingWorkOrders, getTickets, getStalledJobs, getAllJobs, getReceivables, listServiceCalls } from "../../lib/db";
 import { getSessionUser, getNotifSummary } from "../../lib/session";
 import { svcIsOpen } from "../../lib/svc-status";
+import { ticketIsOpen } from "../../lib/ticket-status";
 import { buildActionItems, ACTION_CATEGORIES } from "../../lib/action-center";
 import OperationsClient from "./operations-client";
 
@@ -20,7 +21,7 @@ export default async function OperationsPage() {
   const ac = buildActionItems({
     jobs: getAllJobs(),
     receivables: getReceivables(),
-    tickets: tickets.filter(t => t.status !== "resolved"),
+    tickets: tickets.filter((t) => ticketIsOpen(t.status)),
     serviceCalls: listServiceCalls().filter(c => svcIsOpen(c.stage)),
     pendingWorkOrders: workOrders, pendingExpenses: expenses, pendingRequests: requests,
   });

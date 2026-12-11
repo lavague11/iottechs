@@ -93,6 +93,12 @@ const CAPS = {
   "customer.create":     ["admin", "manager", "sales"],                     // create a client with a project
   "customer.edit":       ["admin", "manager"],                              // "Update client record" from the form
   "customer.duplicate.override": ["admin", "manager"],                      // "Create new anyway" past a duplicate warning
+  // Tickets. An INTERNAL NOTE on a ticket is staff-only by definition (docs/ticketing.md §7): the
+  // whole point of the flag is that the customer never sees it, so the read capability is what
+  // `sanitizeTicket` strips on, and the write capability is what the composer and the post action
+  // check. A customer may hold a ticket in their own audience and still never see a note on it.
+  "ticket.internal.view":  ["admin", "manager", "sales", "tech", "readonly"],
+  "ticket.internal.write": ["admin", "manager", "sales", "tech"],
   "cost.view":           ["admin", "manager"],
   // SEO engine (lib/seo.js, /dev/seo). Internal marketing tooling — staff only; customers never touch it.
   "seo.view":            ["admin", "manager"],

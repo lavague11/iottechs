@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { getAllJobs, getTickets, listServiceCalls, getReceivables, allScheduleBlobs, getPendingWorkOrders, getPendingExpenses, getPendingRequests, getRecentProjectIdsForUser, getRecentBusinessEvents, findLikelyDuplicateProjects } from "../../lib/db";
 import { getSessionUser, getNotifSummary } from "../../lib/session";
+import { ticketIsOpen } from "../../lib/ticket-status";
 import { buildActionItems } from "../../lib/action-center";
 import AdminClient from "./admin-client";
 
@@ -43,7 +44,7 @@ export default async function DashboardPage() {
   const owed = recv.filter((r) => (+r.balance || 0) > 0);
   const receivablesTotal = owed.reduce((s, r) => s + (+r.balance || 0), 0);
   const overdueCount = owed.filter((r) => (+r.daysOut || 0) >= 30).length;
-  const openTickets = getTickets().filter((t) => t.status !== "closed" && t.status !== "resolved");
+  const openTickets = getTickets().filter((t) => ticketIsOpen(t.status));
   const openSvc = listServiceCalls().filter((c) => !["resolved", "billed", "closed", "paid"].includes(c.stage));
   const awaitingSignature = jobs.filter((j) => j.stage === "proposal").length;
   const activeProjects = jobs.filter((j) => ["schedule", "install", "qc"].includes(j.stage));
