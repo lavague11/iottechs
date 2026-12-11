@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { PROPOSAL_CATALOG, newItemId, svcSubtotal, itemTotal, techItemTotal, priceOf, displayNameOf, serviceColor, effectiveCatalog, allCatalogEntries, loadPriceBook, presetsForService, makePresetBlock, lineRole, infraKindOf, nvrSummary, dispSummary, itemTypeOf, ensureNvrSetup, recorderItem, serviceRowPartition, customerItems, WAIVER_CAUSES, waiverCausesOf, hasWaiverCause, withWaiverCause, isWaived } from "../../../lib/proposal";
+import { PROPOSAL_CATALOG, newItemId, svcSubtotal, itemTotal, techItemTotal, priceOf, displayNameOf, serviceColor, effectiveCatalog, allCatalogEntries, loadPriceBook, presetsForService, makePresetBlock, lineRole, infraKindOf, nvrSummary, dispSummary, itemTypeOf, ensureNvrSetup, recorderItem, serviceRowPartition, customerItems, orderServiceItems, WAIVER_CAUSES, waiverCausesOf, hasWaiverCause, withWaiverCause, isWaived } from "../../../lib/proposal";
 import { skipOutsideClose } from "../../../lib/outside-click";
 import ItemNameField from "./item-name-field";
 import { bulkSubMatches, bulkItemMatches, applyBulkTargets, subKey, numEq } from "../../../lib/proposal-bulk";
@@ -1001,7 +1001,9 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
     if (from < 0 || to < 0) return;
     const [m] = vis.splice(from, 1);
     vis.splice(to, 0, m);
-    patchItems([...vis, ...svc.items.filter(inSysbar)]);
+    // Re-sorted, not appended: the grouped rows used to be concatenated at the END, so one drag buried the
+    // recorder, its drives and the displays under every camera in the STORED order.
+    patchItems(orderServiceItems({ ...svc, items: [...svc.items.filter(inSysbar), ...vis] }));
   }
 
   const row = (it, parent, subIdx) => {

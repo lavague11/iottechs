@@ -15,7 +15,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { downloadProposalPdf } from "../lib/proposal-pdf.js";
-import { paymentTrigger, paymentPhaseLabel, paymentScheduleView, optionTotals, isEmptyRow, customerItems } from "../lib/proposal.js";
+import { paymentTrigger, paymentPhaseLabel, paymentScheduleView, optionTotals, isEmptyRow, customerItems,
+  orderServiceItems, baseRowBand, lineRole, surveyToImport, cameraBaselineItems, ensureNvrSetup } from "../lib/proposal.js";
 import { PAYMENT_METHODS, PAYMENT_METHODS_LINE, PROPOSAL_FINEPRINT } from "../lib/proposal-terms.js";
 
 const DATE_RE = /\b(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\w*\s+\d{1,2},?\s+20\d\d\b/;
@@ -168,4 +169,93 @@ test("a service left with nothing a customer should see prints no band at all", 
   const texts = render(p);
   assert.ok(!texts.includes("WIRING / LOW-VOLTAGE"), "no empty shell for a service with only leftovers");
   assert.ok(texts.includes("SECURITY CAMERAS"), "the real service still bands");
+});
+
+// ---- the head end is the base of the quote, so it reads first ---------------------------------------
+// The builder always showed it that way: its grouped NVR and Displays rows render ABOVE the item list.
+// The customer's proposal and the PDF did not, because surveyToImport appends the recorder AFTER the
+// camera locations and the displays after that — so the document listed the base of the system at the
+// BOTTOM, under every camera. One canonical order (lib/proposal.js orderServiceItems) now applies to the
+// stored array and to both customer surfaces.
+
+test("the head end sorts to the top, in bay order, and the rest keeps its order", () => {
+  const svc = { key: "camera", items: [
+    { id: "c1", name: "Front Camera", qty: 1, price: 0, sub: [{ name: "Camera", qty: 1, price: 70 }] },
+    { id: "p2", name: "Monitor + Mount", qty: 1, price: 200, displaySlot: 2 },
+    { id: "d2", name: "8TB Storage Drive", qty: 1, price: 220, slot: 2 },
+    { id: "c2", name: "Rear Camera", qty: 1, price: 0, sub: [{ name: "Camera", qty: 1, price: 70 }] },
+    { id: "n", name: "NVR (16-Channel)", qty: 1, price: 300 },
+    { id: "d1", name: "4TB Storage Drive", qty: 1, price: 120, slot: 1 },
+    { id: "s", name: "NVR Setup", qty: 1, price: 85, nvrSetup: true },
+    { id: "p1", name: "Customer Provided", qty: 1, price: 0, displaySlot: 1 },
+    { id: "poe", name: "PoE Switch", qty: 1, price: 140 },
+  ] };
+  assert.deepEqual(orderServiceItems(svc).map((it) => it.id),
+    ["n", "d1", "d2", "s", "p1", "p2", "c1", "c2", "poe"],
+    "recorder → drives by bay → setup → displays by bay → then the original order");
+  // Stable: nothing outside the head end moves relative to anything else.
+  assert.deepEqual(orderServiceItems(svc).filter((it) => baseRowBand(it) === 4).map((it) => it.id), ["c1", "c2", "poe"]);
+  // Idempotent.
+  const once = orderServiceItems(svc);
+  assert.deepEqual(orderServiceItems({ ...svc, items: once }).map((it) => it.id), once.map((it) => it.id));
+  // Only the camera service has a head end; every other service is left exactly as the office arranged it.
+  const sound = { key: "sound", items: [{ id: "s1", name: "Ceiling Speaker" }, { id: "a", name: "Amplifier (4-Zone)", ampSlot: 1 }] };
+  assert.equal(orderServiceItems(sound), sound.items, "same ref, untouched");
+});
+
+test("putting the head end first never renumbers a camera", () => {
+  const svc = { key: "camera", items: [
+    { id: "c1", name: "Front Camera", qty: 1, price: 0, sub: [{ name: "Camera", qty: 1, price: 70 }] },
+    { id: "n", name: "NVR (16-Channel)", qty: 1, price: 300 },
+    { id: "d1", name: "4TB Storage Drive", qty: 1, price: 120, slot: 1 },
+    { id: "p1", name: "Customer Provided", qty: 1, price: 0, displaySlot: 1 },
+    { id: "c2", name: "Rear Camera", qty: 1, price: 0, sub: [{ name: "Camera", qty: 1, price: 70 }] },
+  ] };
+  const endpoints = customerItems(svc).filter((it) => lineRole(it) === "endpoint").map((it) => it.id);
+  assert.deepEqual(endpoints, ["c1", "c2"], "two cameras, numbered 1 and 2, with four head-end rows above them");
+});
+
+test("a fresh camera service is already in the canonical order — nothing churns", () => {
+  const svc = { key: "camera", items: ensureNvrSetup(cameraBaselineItems()) };
+  assert.deepEqual(svc.items.map((it) => it.name), orderServiceItems(svc).map((it) => it.name));
+  assert.deepEqual(svc.items.map((it) => it.name),
+    ["NVR (8-Channel)", "4TB Storage Drive", "NVR Setup", "Customer Provided"]);
+});
+
+test("a survey import STORES the head end first, not just renders it that way", () => {
+  const svc = surveyToImport({ floors: [{ markers: [
+    { kind: "cam", name: "A", mode: "in" }, { kind: "cam", name: "B", mode: "in" },
+    { kind: "nvr", name: "Rack" }, { kind: "disp", name: "TV" }, { kind: "poe", name: "Closet" },
+  ] }] }).find((g) => g.key === "camera");
+  const names = svc.items.map((it) => it.name);
+  assert.equal(names[0], "NVR (8-Channel)", "the recorder, which used to land after both cameras");
+  assert.equal(names[1], "Customer Provided", "then the display bay, which used to land last of all");
+  assert.ok(/Camera/.test(names[2]) && /Camera/.test(names[3]));
+});
+
+test("the PDF prints the head end above the camera locations", () => {
+  const p = proposal();
+  p.payload.options[0].services[0].items = [
+    { id: "c1", name: "Front Camera", qty: 1, price: 600 },
+    { id: "p1", name: "Monitor + Mount", qty: 1, price: 200, displaySlot: 1 },
+    { id: "n", name: "NVR (16-Channel)", qty: 1, price: 300 },
+    { id: "d1", name: "4TB Storage Drive", qty: 1, price: 120, slot: 1 },
+  ];
+  const texts = render(p);
+  const at = (needle) => texts.findIndex((t) => t.includes(needle));
+  assert.ok(at("Nvr (16-Channel)") >= 0 || at("NVR (16-Channel)") >= 0, "the recorder prints");
+  const nvr = Math.max(at("Nvr (16-Channel)"), at("NVR (16-Channel)"));
+  assert.ok(nvr < at("Front Camera"), "recorder above the camera");
+  assert.ok(Math.max(at("4Tb Storage Drive"), at("4TB Storage Drive")) < at("Front Camera"), "drive above the camera");
+  assert.ok(Math.max(at("Monitor + Mount")) < at("Front Camera"), "display above the camera");
+});
+
+test("the builder stores the order too: a merge and a drag both keep the head end on top", () => {
+  const builder = readFileSync(new URL("../app/project/[accessId]/proposal-builder.jsx", import.meta.url), "utf8");
+  const editor = readFileSync(new URL("../app/project/[accessId]/proposal-items-editor.jsx", import.meta.url), "utf8");
+  assert.match(builder, /ex\.items = orderServiceItems\(\{ \.\.\.ex, items: ensureOneRecorder\(/, "merge re-sorts");
+  assert.match(editor, /patchItems\(orderServiceItems\(\{ \.\.\.svc, items: \[\.\.\.svc\.items\.filter\(inSysbar\), \.\.\.vis\] \}\)\)/,
+    "a drag re-sorts instead of appending the grouped rows at the end");
+  assert.ok(!/patchItems\(\[\.\.\.vis, \.\.\.svc\.items\.filter\(inSysbar\)\]\)/.test(editor),
+    "the old concatenation buried the recorder under every camera in the stored order");
 });

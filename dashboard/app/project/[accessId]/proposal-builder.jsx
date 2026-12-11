@@ -5,7 +5,7 @@ import { skipOutsideClose } from "../../../lib/outside-click";
 import {
   OPTION_LETTERS, PROPOSAL_SERVICES, blankPayload, blankPayloadForService, blankOption,
   optionTotals, itemTotal, surveyToImport, surveyFloorSummary, serviceLabel, savePriceOverrides, savePriceBookCache,
-  toastBaselineItems, cameraBaselineItems, ensureOneRecorder, loadPriceBook, PAYMENT_PLANS, planScheduleRows, projectFinancials, milestoneProgress, fmtSignStamp, cameraNameOverrides,
+  toastBaselineItems, cameraBaselineItems, ensureOneRecorder, orderServiceItems, loadPriceBook, PAYMENT_PLANS, planScheduleRows, projectFinancials, milestoneProgress, fmtSignStamp, cameraNameOverrides,
   CUSTOM_WHEN, customWhenOf, splitAmounts,
 } from "../../../lib/proposal";
 import ProposalItemsEditor from "./proposal-items-editor";
@@ -426,7 +426,7 @@ export default function ProposalBuilder({ fileBase = null, accessId, role, initi
               // Merging dedupes by NAME, which does not catch a second RECORDER: the camera service's
               // baseline seeds "NVR (8-Channel)" and an import of 10 cameras derives "NVR (16-Channel)",
               // so both survived — two recorders, both billed, only one rendered by the NVR group row.
-              ex.items = ensureOneRecorder([...ex.items, ...fresh]);
+              ex.items = orderServiceItems({ ...ex, items: ensureOneRecorder([...ex.items, ...fresh]) });
               if (g.note && !(ex.note || "").includes(g.note)) ex.note = (ex.note ? ex.note + "\n" : "") + g.note;
             } else {
               services.push(g);

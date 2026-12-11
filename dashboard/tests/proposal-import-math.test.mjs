@@ -183,7 +183,7 @@ test("a row in a system bay never takes a camera's number", () => {
 
 test("a manual import on top of the service baseline leaves one recorder", () => {
   const builder = readFileSync(new URL("../app/project/[accessId]/proposal-builder.jsx", import.meta.url), "utf8");
-  assert.match(builder, /ex\.items = ensureOneRecorder\(\[\.\.\.ex\.items, \.\.\.fresh\]\);/,
+  assert.match(builder, /ensureOneRecorder\(\[\.\.\.ex\.items, \.\.\.fresh\]\)/,
     "name-dedup alone let 8-Channel + 16-Channel both through");
   // The real pairing: the baseline's 8-Channel plus a 10-camera import's derived 16-Channel.
   const base = cameraBaselineItems();

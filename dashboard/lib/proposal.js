@@ -1011,7 +1011,12 @@ export function surveyToImport(survey, floorIndex) {
   }
   // One recorder per camera service, belt and braces: the derived line above is already the only one this
   // function emits, but the invariant is cheap and this is where imported items are assembled.
-  if (byService.camera) byService.camera.items = ensureOneRecorder(byService.camera.items);
+  if (byService.camera) {
+    byService.camera.items = ensureOneRecorder(byService.camera.items);
+    // Stored in the canonical order too, not only presented in it — the recorder, drives and displays are
+    // appended after the cameras above, which is how the document came to list the base of the system last.
+    byService.camera.items = orderServiceItems(byService.camera);
+  }
 
   const out = Object.values(byService);
   // Site notes ride on the FIRST service's note — staff-facing (svc.note is not printed on the customer's
@@ -1059,6 +1064,34 @@ export function infraKindOf(src) {
 export const itemTotal = (it) => it.waived ? 0 : lineTotal(it) + (it.sub || []).reduce((s, x) => s + itemTotal(x), 0);
 export const svcSubtotal = (svc) => (svc.items || []).reduce((s, it) => s + itemTotal(it), 0);
 
+// ---- Canonical row order: the head end first -------------------------------------------------------
+// The recording system IS the base of a camera quote — the recorder, its drives, the setup labour, the
+// displays — and every surface should read it that way. The builder always did: its grouped NVR and
+// Displays rows render ABOVE the item list. The customer's proposal and the PDF did not, because
+// surveyToImport appends the recorder AFTER the camera locations and the displays after that, so the
+// document put the base of the system at the BOTTOM, underneath every camera.
+//
+// Bands, in the order cameraBaselineItems builds them: recorder → drives by bay → NVR Setup → displays by
+// bay → everything else. The sort is STABLE within a band, so staff drag still decides how the camera
+// locations read and nothing else shifts. Camera numbering is untouched: every base row is infrastructure
+// (lineRole), so it takes no endpoint number however high it sits.
+export function baseRowBand(it) {
+  if (isRecorderLine(it)) return 0;
+  if (it?.slot != null) return 1;
+  if (it?.nvrSetup) return 2;
+  if (it?.displaySlot != null) return 3;
+  return 4;
+}
+export function orderServiceItems(svc) {
+  const items = svc?.items || [];
+  if (svc?.key !== "camera") return items;
+  const bayOf = (it, band) => (band === 1 ? +it.slot || 0 : band === 3 ? +it.displaySlot || 0 : 0);
+  return items
+    .map((it, i) => ({ it, i, b: baseRowBand(it) }))
+    .sort((a, b) => (a.b - b.b) || (bayOf(a.it, a.b) - bayOf(b.it, b.b)) || (a.i - b.i))
+    .map((x) => x.it);
+}
+
 // ---- What a CUSTOMER document shows ----------------------------------------------------------------
 // A row with no name, no components and no money is not information — it is a leftover (two exist in the
 // stored proposals; one of them was charging $50 with no description, which is why the amount is part of
@@ -1067,7 +1100,7 @@ export const svcSubtotal = (svc) => (svc.items || []).reduce((s, it) => s + item
 // cannot move a total, because it is only dropped when it is worth nothing.
 export const isEmptyRow = (it) =>
   !String(it?.name || "").trim() && !(it?.sub || []).length && !(itemTotal({ ...it, waived: false }) > 0);
-export const customerItems = (svc) => (svc?.items || []).filter((it) => !isEmptyRow(it));
+export const customerItems = (svc) => orderServiceItems(svc).filter((it) => !isEmptyRow(it));
 
 // ---- Waiver causes (P3) -----------------------------------------------------
 // A line can be comped for more than one INDEPENDENT reason, and removing one reason must never disturb
