@@ -1,11 +1,11 @@
 // Pure jsPDF renderer — no "use client" directive on purpose: lib/esign/ calls it from server code
 // (route handlers / server actions), where a client-boundary module would be an uncallable reference.
 import { jsPDF, AcroFormTextField } from "jspdf";
-import { optionTotals, itemTotal, svcSubtotal, titleCase, fmtSignStamp, PAYMENT_PLANS, planScheduleRows, displayOptionName, lineRole } from "./proposal.js";
+import { optionTotals, itemTotal, svcSubtotal, titleCase, fmtSignStamp, PAYMENT_PLANS, paymentScheduleView, customerItems, displayOptionName, lineRole } from "./proposal.js";
 import { scopeMismatches } from "./survey2-model.js";
 import { DOC, documentFilename, MULTI_SERVICE_LABEL } from "./doc-filename.js";
 import { LAND, surveySheetBody } from "./pdf-chrome.js";
-import { PROPOSAL_TERMS, lineConditionBadges } from "./proposal-terms.js";
+import { PROPOSAL_TERMS, lineConditionBadges, PAYMENT_METHODS_LINE, PROPOSAL_FINEPRINT } from "./proposal-terms.js";
 import { contactLine, footerLine } from "./nap.js";
 
 // Ported from the legacy calculator's own PDF export (IOTTechs_ProposalCalculator.html
@@ -166,12 +166,6 @@ export function downloadProposalPdf(p, meta = {}, attachments = {}) {
   // Footer page label: which section this page belongs to + the running page number
   // (e.g. "Proposal | 1", "Mockup | 2", "Survey | 3"). Set before creating each page.
   let currentSection = "Proposal";
-
-  // Payment schedule due dates — off the signed date (once signed) else the issue date, standard
-  // offsets: deposit on signing, progress ~2 weeks, final Net-30. Matches the on-screen customer view.
-  const payBaseRaw = p.signed_at || p.sent_at || p.created_at || null;
-  const payBaseDate = payBaseRaw ? new Date(String(payBaseRaw).replace(" ", "T")) : new Date();
-  const dueOn = (days) => { const d = new Date(payBaseDate); d.setDate(d.getDate() + (+days || 0)); return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
 
   const propNum = "PROP-" + String(p.id || "0").padStart(4, "0") + "-v" + (p.version || 1);
   // Date the SIGNED date once signed (a fixed artifact), else today's issue date.
@@ -607,9 +601,12 @@ export function downloadProposalPdf(p, meta = {}, attachments = {}) {
     let endpointNum = 0;    // displayed number — endpoints only; infrastructure (NVR/storage/display) is blank
 
     (opt.services || []).forEach((svc) => {
-      if (!svc.items?.length) return;
+      // The rows a CUSTOMER document shows — an unnamed, componentless, $0 leftover is not printed on a
+      // contract (lib/proposal.js customerItems). It is worth nothing, so no total moves.
+      const rows = customerItems(svc);
+      if (!rows.length) return;
       // Service band + its first row travel together (a heading is never orphaned above the footer).
-      const first = svc.items[0];
+      const first = rows[0];
       { const ny = ensureRoom(y, 16 + rowHeight(titleCase(first.name) + (first.waived ? "  — Waived" : "")) + 4);
         if (movedToNewPage(y, ny)) { y = tableHeader(ny); rowIdx = 0; } else y = ny; }
       doc.setFillColor(...INK);
@@ -619,7 +616,7 @@ export function downloadProposalPdf(p, meta = {}, attachments = {}) {
       y += 16;
 
       let secTotal = 0;
-      svc.items.forEach((it) => {
+      rows.forEach((it) => {
         // Hard page break every 12 line items (owner rule) — re-draw the column header on the new page.
         const desc = titleCase(it.name) + (it.waived ? "  — Waived" : "");
         const hasSub = (it.sub || []).length > 0;
@@ -738,25 +735,12 @@ export function downloadProposalPdf(p, meta = {}, attachments = {}) {
     // One schedule source for the PDF, the builder and the customer view: milestones → rows. A
     // pay-in-full plan is ONE row (before we begin / upon completion / by a chosen date), never a
     // "Deposit 100% + Final 0%" split.
-    const sched = planScheduleRows(payPlan, p.payload.custom_plan?.rows, t.grand, fullDate);
-    const dueFor = (when) => {
-      const w = (when || "").toLowerCase();
-      if (w.includes("before")) return "Before we begin";    // pay-in-full prepaid → words, not a date
-      if (w.startsWith("by ")) return when.slice(3);         // "by Oct 15, 2026" → the date
-      if (w.includes("midpoint")) return dueOn(14);
-      if (w.includes("completion")) return "Upon completion";
-      if (w.includes("begin")) return dueOn(0);              // "to begin" (50/50 deposit) → the date
-      return when || dueOn(0);                                // custom due labels pass through
-    };
-    const phaseFor = (when, i, n) => {
-      if (n === 1) return "Payment";
-      const w = (when || "").toLowerCase();
-      if (w.includes("midpoint")) return "Progress";
-      if (w.includes("completion") || i === n - 1) return "Final";
-      if (i === 0) return "Deposit";
-      return "Progress";
-    };
-    const payments = sched.map((r, i) => [phaseFor(r.when, i, sched.length), dueFor(r.when), r.pctLabel, "$" + money(r.amount || 0)]);
+    // ONE presenter, shared with the customer's on-screen proposal (lib/proposal.js paymentScheduleView)
+    // so the document and the page state the same triggers. It states no date the office did not choose:
+    // this block used to turn "to begin" into sent_at + 0 days and "at midpoint" into sent_at + 14 days,
+    // putting dates on a signed contract that appeared nowhere on the proposal the customer approved.
+    const sched = paymentScheduleView(payPlan, p.payload.custom_plan?.rows, t.grand, fullDate);
+    const payments = sched.map((r) => [r.phase, r.trigger, r.pctLabel, "$" + money(r.amount || 0)]);
     // A clean payment SCHEDULE, not a nested table: one milestone per row — bold label + large right-aligned
     // amount on top, "% · timing" muted beneath — with a restrained warm/gold accent on the first (current-due)
     // milestone so the eye answers "what's owed first?" at a glance. No second table header, no repeated 50/50
@@ -788,11 +772,11 @@ export function downloadProposalPdf(p, meta = {}, attachments = {}) {
     doc.text("Payment methods", lm, y);
     const mLbl = doc.getTextWidth("Payment methods") + 7;
     doc.setFont("helvetica", "normal");
-    doc.text("Zelle preferred · Certified Check · Cash · Card · Wire", lm + mLbl, y);
+    doc.text(PAYMENT_METHODS_LINE, lm + mLbl, y);
     y += 9;
     // Tax / validity — quieter footer note
     doc.setFontSize(7.5); doc.setFont("helvetica", "italic"); doc.setTextColor(...PT_FAINT);
-    doc.text("Price subject to applicable sales tax · Proposal valid 7 days", lm, y);
+    doc.text(PROPOSAL_FINEPRINT, lm, y);
     y += 4;
 
     // Acceptance / signature — one block (heading, instruction, name/date/total box, signature,

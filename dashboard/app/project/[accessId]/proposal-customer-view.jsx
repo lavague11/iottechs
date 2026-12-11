@@ -1,8 +1,8 @@
 "use client";
 import { useState, useEffect, useRef, useMemo } from "react";
-import { optionTotals, itemTotal, titleCase, serviceColor, fmtSignStamp, PAYMENT_PLANS, planScheduleRows, planDepositPct, displayOptionName, cameraNameOverrides, lineRole } from "../../../lib/proposal";
+import { optionTotals, itemTotal, titleCase, serviceColor, fmtSignStamp, PAYMENT_PLANS, paymentScheduleView, planDepositPct, displayOptionName, cameraNameOverrides, lineRole } from "../../../lib/proposal";
 import { skipOutsideClose } from "../../../lib/outside-click";
-import { lineConditionBadges } from "../../../lib/proposal-terms";
+import { lineConditionBadges, PAYMENT_METHODS_LINE, PROPOSAL_FINEPRINT } from "../../../lib/proposal-terms";
 import { saveFillableProposalPdf } from "../../../lib/proposal-acroform";
 import { exportSurvey2Images } from "../../../lib/survey2-export";
 import { parseSurveyFloors, surveyDevices } from "../../../lib/survey2-model";
@@ -417,34 +417,11 @@ export default function ProposalCustomerView({ fileBase = null, accessId, propos
   const camNames = cameraNameOverrides(opt.services || [], camRoster);
   const payPlan = p.payload.payment_plan || "custom";
   const fullDate = p.payload.full_date || null;
-  const payBase = p.signed_at || p.sent_at || p.created_at || null;
-  const payBaseDate = payBase ? new Date(String(payBase).replace(" ", "T")) : new Date();
-  const dueOn = (days) => { const d = new Date(payBaseDate); d.setDate(d.getDate() + (+days || 0)); return d.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }); };
-  // ONE schedule source (shared with the PDF + builder): milestones → rows. A pay-in-full plan is
-  // ONE row (before we begin / upon completion / by a chosen date), never a Deposit+Final split.
-  const payWhen = (when) => {
-    const w = (when || "").toLowerCase();
-    if (w.includes("before")) return "Before we begin";     // pay-in-full prepaid → words, not a date
-    if (w.startsWith("by ")) return when.slice(3);           // chosen date
-    if (w.includes("midpoint")) return dueOn(14);
-    if (w.includes("completion")) return "Upon completion";
-    if (w.includes("begin")) return dueOn(0);                // "to begin" (50/50 deposit) → the date
-    return when || dueOn(0);
-  };
-  const payPhase = (when, i, n) => {
-    if (n === 1) return "Payment";
-    const w = (when || "").toLowerCase();
-    if (w.includes("midpoint")) return "Progress";
-    if (w.includes("completion") || i === n - 1) return "Final";
-    if (i === 0) return "Deposit";
-    return "Progress";
-  };
-  const paySched = planScheduleRows(payPlan, p.payload.custom_plan?.rows, t.grand, fullDate);
-  // [phase, trigger, pctLabel, amount] — ready-to-render strings.
-  const payPhases = paySched.map((r, i) => [payPhase(r.when, i, paySched.length), payWhen(r.when), r.pctLabel, r.amount || 0]);
-  const payTerms = (fullDate && (payPlan === "100" || payPlan === "100_end") && paySched[0])
-    ? "Paid in full " + paySched[0].when + "."
-    : (PAYMENT_PLANS[payPlan]?.terms || "");
+  // ONE schedule presenter, shared with the downloaded PDF (lib/proposal.js paymentScheduleView): the
+  // same phase word and the same stated trigger on the page and in the document. This file used to carry
+  // its own copy of that mapping — dead code, computed and never rendered — while the PDF's live copy
+  // turned "to begin" into a calendar date derived from the send date. Neither invents a date now.
+  const paySched = paymentScheduleView(payPlan, p.payload.custom_plan?.rows, t.grand, fullDate);
   // PCP (Performance Credit Program) — a pending, discretionary labor-subtotal credit.
   const pcpRaw = p.payload.pcp_credit;
   const pcpPct = (pcpRaw && typeof pcpRaw === "object" && pcpRaw.type === "pct") ? +pcpRaw.value || 0 : 0;
@@ -833,7 +810,10 @@ export default function ProposalCustomerView({ fileBase = null, accessId, propos
       {/* Payment plan — the SAME compact read-only plan staff see (PAYMENT PLAN · 50 / 50, a column per
           milestone), replacing the old stacked payment cards. Its own label is the section header. */}
       <div className="pcv-fin"><ProposalPaymentPlan sched={paySched} plan={payPlan} grand={t.grand} deposit={t.deposit} fullDate={fullDate} /></div>
-      <div className="pcv-fineprint">Price subject to applicable sales tax. Proposal valid 7 days from issue.</div>
+      {/* What the proposal states about paying — the same two lines the PDF prints, from the same place
+          (lib/proposal-terms.js). The methods line was in the document only, so the page never said how to pay. */}
+      <div className="pcv-fineprint"><b>Payment methods</b> {PAYMENT_METHODS_LINE}</div>
+      <div className="pcv-fineprint">{PROPOSAL_FINEPRINT}</div>
       </div>{/* /pcv-pay-region */}
 
       {/* Primary action lives here, directly under the money — bold gold so it's unmistakable. The label

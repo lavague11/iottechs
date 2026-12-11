@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { createPortal } from "react-dom";
-import { PROPOSAL_CATALOG, newItemId, svcSubtotal, itemTotal, techItemTotal, priceOf, displayNameOf, serviceColor, effectiveCatalog, allCatalogEntries, loadPriceBook, presetsForService, makePresetBlock, lineRole, infraKindOf, nvrSummary, dispSummary, itemTypeOf, ensureNvrSetup, recorderItem, serviceRowPartition, WAIVER_CAUSES, waiverCausesOf, hasWaiverCause, withWaiverCause, isWaived } from "../../../lib/proposal";
+import { PROPOSAL_CATALOG, newItemId, svcSubtotal, itemTotal, techItemTotal, priceOf, displayNameOf, serviceColor, effectiveCatalog, allCatalogEntries, loadPriceBook, presetsForService, makePresetBlock, lineRole, infraKindOf, nvrSummary, dispSummary, itemTypeOf, ensureNvrSetup, recorderItem, serviceRowPartition, customerItems, WAIVER_CAUSES, waiverCausesOf, hasWaiverCause, withWaiverCause, isWaived } from "../../../lib/proposal";
 import { skipOutsideClose } from "../../../lib/outside-click";
 import ItemNameField from "./item-name-field";
 import { bulkSubMatches, bulkItemMatches, applyBulkTargets, subKey, numEq } from "../../../lib/proposal-bulk";
@@ -924,7 +924,9 @@ export default function ProposalItemsEditor({ svc, showCost, readOnly, onChange,
   // Sequential, color-coded numbers (1..N) for every top-level line item in this service —
   // not just the ones with a sub-item breakdown (a camera block) but flat rows too (Network
   // Switch, ISP, Control Panel…). NVR/drives are excluded — they live in the sysbar, not here.
-  const visibleItems = svc.items.filter((it) => !inSysbar(it));
+  // Staff edit every stored row (that is how a leftover gets deleted); a CUSTOMER document never shows an
+  // unnamed, componentless, $0 one — the same rule the PDF applies, from the same place.
+  const visibleItems = (customer ? customerItems(svc) : svc.items).filter((it) => !inSysbar(it));
   const svcColor = serviceColor(svc.key);
 
   // Recording-system groups (camera service only). Each collapses to one numbered summary line.

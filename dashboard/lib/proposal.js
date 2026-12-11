@@ -649,6 +649,42 @@ export function planScheduleRows(plan, custRows, currentTotal = 0, fullDate = nu
   const amounts = splitAmounts(live.map(([p]) => p), currentTotal);
   return live.map(([p, when], i) => ({ pctLabel: `${fmtPct(p)}%`, amount: amounts[i], when: byDate || when }));
 }
+// ---- ONE presentation of a payment schedule -------------------------------------------------------
+// Every surface that shows the schedule reads it from here: the downloaded PDF, the customer's proposal
+// and the staff workspace. The PDF and the customer view each used to carry their own copy of this
+// mapping, and they had drifted in the worst possible direction — the PDF turned "to begin" into a hard
+// CALENDAR DATE (sent_at + 0 days) and "at midpoint" into sent_at + 14 days, so the customer signed a
+// document committing them to dates that appeared nowhere on the proposal they had approved, and the
+// midpoint date was invented outright. (The customer view's copy was dead code: it computed the same
+// labels and rendered none of them.)
+//
+// The rule now: a milestone states the TRIGGER the proposal actually agreed — "Before we begin", "At
+// project midpoint", "Upon completion" — and shows a calendar date ONLY where the office set one (a
+// pay-in-full date, or a dated row in a custom plan). Nothing is derived from the send date.
+export function paymentTrigger(when) {
+  const w = String(when || "").toLowerCase();
+  if (w.startsWith("by ")) return String(when).slice(3);   // a date the office CHOSE — pass it through
+  if (w.includes("before") || w.includes("begin")) return "Before we begin";
+  if (w.includes("midpoint")) return "At project midpoint";
+  if (w.includes("completion")) return "Upon completion";
+  return String(when || "Before we begin");                 // a custom dated row reads as its own date
+}
+// The phase word a document gives a milestone. One milestone is just "Payment"; otherwise the last is
+// Final, a midpoint is Progress, the first is the Deposit.
+export function paymentPhaseLabel(when, i, n) {
+  if (n === 1) return "Payment";
+  const w = String(when || "").toLowerCase();
+  if (w.includes("midpoint")) return "Progress";
+  if (w.includes("completion") || i === n - 1) return "Final";
+  if (i === 0) return "Deposit";
+  return "Progress";
+}
+// planScheduleRows + the phase word + the stated trigger: the rows every surface renders.
+export function paymentScheduleView(plan, customRows, currentTotal = 0, fullDate = null) {
+  const rows = planScheduleRows(plan, customRows, currentTotal, fullDate);
+  return rows.map((r, i) => ({ ...r, phase: paymentPhaseLabel(r.when, i, rows.length), trigger: paymentTrigger(r.when) }));
+}
+
 // Live milestone progress — allocate the confirmed PAID total across the plan's milestones IN ORDER
 // (money fills the first milestone, then the next), and derive each one's state. Pure/presentational:
 // it reuses the canonical paid total (never a second ledger) and the canonical schedule rows, so the
@@ -1022,6 +1058,16 @@ export function infraKindOf(src) {
 // comped the same way (itemTotal(x) is 0 when x.waived), so a single component can be waived off a block.
 export const itemTotal = (it) => it.waived ? 0 : lineTotal(it) + (it.sub || []).reduce((s, x) => s + itemTotal(x), 0);
 export const svcSubtotal = (svc) => (svc.items || []).reduce((s, it) => s + itemTotal(it), 0);
+
+// ---- What a CUSTOMER document shows ----------------------------------------------------------------
+// A row with no name, no components and no money is not information — it is a leftover (two exist in the
+// stored proposals; one of them was charging $50 with no description, which is why the amount is part of
+// the test). It is never printed on a customer document: not the PDF, not the customer's proposal. Staff
+// still see it in the builder so they can delete it, and lib/proposal-audit.js reports it. Dropping it
+// cannot move a total, because it is only dropped when it is worth nothing.
+export const isEmptyRow = (it) =>
+  !String(it?.name || "").trim() && !(it?.sub || []).length && !(itemTotal({ ...it, waived: false }) > 0);
+export const customerItems = (svc) => (svc?.items || []).filter((it) => !isEmptyRow(it));
 
 // ---- Waiver causes (P3) -----------------------------------------------------
 // A line can be comped for more than one INDEPENDENT reason, and removing one reason must never disturb

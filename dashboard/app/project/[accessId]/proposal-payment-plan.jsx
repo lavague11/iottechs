@@ -3,7 +3,7 @@
 // staff workspace's read-only state, so both show the identical compact schedule: a "PAYMENT PLAN"
 // label + the plan signature (e.g. "50 / 50") and one column per milestone (percent + trigger + amount).
 // Staff EDIT mode keeps its own plan picker (buttons / custom rows) — this is the non-editable renderer.
-// Takes the already-computed `sched` (planScheduleRows output) so each caller uses its own total; falls
+// Takes the already-computed `sched` (paymentScheduleView output) so each caller uses its own total; falls
 // back to a one-line terms + deposit when there's no renderable schedule. Styled with the shared
 // .prop-plan classes (PROP_CSS) under .pvx.
 import { PAYMENT_PLANS } from "../../../lib/proposal";
@@ -24,7 +24,10 @@ export default function ProposalPaymentPlan({ sched = [], plan, grand = 0, depos
         <div className="prop-plan-cols">
           {sched.map((r, i) => (
             <div className="prop-plan-col" key={i}>
-              <span className="prop-plan-term"><b>{r.pctLabel}</b>{r.when ? ` ${/begin/i.test(r.when) ? "due before we begin" : r.when}` : ""}</span>
+              {/* The trigger comes from the ONE presenter (lib/proposal.js paymentScheduleView), so this
+                  column and the PAYMENT TERMS block in the downloaded PDF read the same words. Falls back
+                  to the raw milestone for a caller still passing bare planScheduleRows output. */}
+              <span className="prop-plan-term"><b>{r.pctLabel}</b>{(r.trigger || r.when) ? ` ${r.trigger || r.when}` : ""}</span>
               {r.amount != null && <span className="prop-plan-amt">{money(r.amount)}</span>}
             </div>
           ))}

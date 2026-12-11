@@ -8,6 +8,16 @@ export const PROPOSAL_TERMS_VERSION = "October 2026";
 export const PROPOSAL_TERMS_INTRO =
   "One agreement for residential and commercial customers. Sections marked for one customer type apply only to that type: Section 8 (commercial only), Section 53 (residential in-home sales only), and the personal guaranty in Section 74 (business accounts only). These Terms apply to proposals, installations, service calls, maintenance, upgrades, repairs, equipment sales, and related low-voltage and security services by IOT TECHS (La Vague Inc.). The proposal, invoice, signed addenda, change orders, Performance Credit Program agreement, and these Terms together form the “Agreement.”";
 
+// ---- What the proposal STATES about paying ---------------------------------------------------------
+// One list and one fine-print line, so the downloaded PDF and the customer's on-screen proposal tell the
+// customer the same thing. They used to be separate literals: the PDF named Card, the office's own
+// payment-recording form did not, and that form offered Check which the document never mentioned.
+export const PAYMENT_METHODS = ["Zelle", "Certified Check", "Cash", "Card", "Wire"];
+export const PAYMENT_METHODS_LINE = `Zelle preferred \u00b7 ${PAYMENT_METHODS.filter((m) => m !== "Zelle").join(" \u00b7 ")}`;
+// Price validity is Section 2 of the Master Terms; this is the one-line restatement on the document.
+export const PROPOSAL_VALID_DAYS = 7;
+export const PROPOSAL_FINEPRINT = `Price subject to applicable sales tax \u00b7 Proposal valid ${PROPOSAL_VALID_DAYS} days from issue`;
+
 // Each clause: { n: section number, h: heading, b: body (paragraphs/lists/tables as plain text with \n). }
 export const PROPOSAL_TERMS = [
   { n: 1, h: "Customer Service & Mutual Courtesy", b:
