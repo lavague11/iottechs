@@ -3,7 +3,8 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { parseToken } from "../../lib/auth";
-import { toggleDevTask, addDevTask, archiveAndDelete, setSecret, deleteSecret, dismissKey, restoreKey, backfillCustomerLocations } from "../../lib/db";
+import { toggleDevTask, addDevTask, archiveAndDelete, setSecret, deleteSecret, dismissKey, restoreKey, backfillCustomerLocations, listProposalsForAudit } from "../../lib/db";
+import { auditProposals } from "../../lib/proposal-audit";
 
 async function requireAdmin() {
   const jar   = await cookies();
@@ -18,6 +19,16 @@ export async function runLocationsBackfillAction() {
   if (!(await requireAdmin())) return { error: "Unauthorized." };
   try { const report = backfillCustomerLocations(); revalidatePath("/customers"); return { ok: true, report }; }
   catch (e) { return { error: e?.message || "Backfill failed." }; }
+}
+
+// READ-ONLY proposal audit. Reports which stored proposals carry a duplicate recorder, a package header
+// priced on top of its own components, a $0 placeholder row or an unnamed row — and what the duplicates
+// cost. It writes NOTHING: a sent or signed proposal keeps exactly what the customer received, and which
+// ones to correct is a per-job decision for a human, taken in the builder.
+export async function runProposalAuditAction() {
+  if (!(await requireAdmin())) return { error: "Unauthorized." };
+  try { return { ok: true, report: auditProposals(listProposalsForAudit()) }; }
+  catch (e) { return { error: e?.message || "Audit failed." }; }
 }
 
 export async function toggleDevTaskAction(id, done) {

@@ -6369,6 +6369,21 @@ export function rejectRequest(id, {reviewedById, reviewedByName, reviewNotes}) {
   db.prepare("UPDATE requests SET status='rejected',reviewed_by_id=?,reviewed_by_name=?,reviewed_at=datetime('now','localtime'),review_notes=? WHERE id=?").run(reviewedById??null, reviewedByName||null, reviewNotes||null, Number(id));
 }
 
+// ---- Proposal audit (READ ONLY) ----
+// Every stored proposal payload, for lib/proposal-audit.js. SELECT only: this reader exists so an admin
+// can SEE which proposals carry a duplicate recorder or a placeholder row without anything being rewritten
+// (the snapshot rule means a sent or signed proposal keeps exactly what it was sent with).
+export function listProposalsForAudit() {
+  return db.prepare(`
+    SELECT p.id, p.project_access_id AS projectAccessId, p.version, p.status, p.sent_at AS sentAt,
+           p.signed_at AS signedAt, p.payload,
+           COALESCE(NULLIF(j.company_name,''), NULLIF(j.customer,''), p.project_access_id) AS customer
+      FROM proposals p
+      LEFT JOIN projects j ON j.access_id = p.project_access_id
+     ORDER BY p.id DESC
+  `).all();
+}
+
 // ---- Dev Roadmap tracker ----
 export function getDevTasks() {
   // Incomplete first (by priority), completed sink to the bottom (most-recently-done first)

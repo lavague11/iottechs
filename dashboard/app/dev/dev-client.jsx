@@ -4,7 +4,7 @@ import { useState, useTransition, useRef } from "react";
 import Link from "next/link";
 import AdminShell from "../components/admin-shell";
 import ConfirmDialog from "../components/confirm-dialog";
-import { toggleDevTaskAction, addDevTaskAction, deleteDevTaskAction, saveSecretAction, clearSecretAction, dismissSecretAction, restoreSecretAction, runLocationsBackfillAction } from "./actions";
+import { toggleDevTaskAction, addDevTaskAction, deleteDevTaskAction, saveSecretAction, clearSecretAction, dismissSecretAction, restoreSecretAction, runLocationsBackfillAction, runProposalAuditAction } from "./actions";
 import { setLoginTwoFactorAction } from "../login/actions";
 
 const ROUTE_BADGE = {
@@ -187,6 +187,71 @@ function KeyRow({ row, onFlash, onDismiss }) {
 
 // Feature flags — a small toggle surface. CUSTOMER_PORTAL_V2 is the global default for the new customer
 // portal (per-project overrides live on each project's staff menu). Writes to the same app_secrets vault.
+// READ-ONLY proposal audit. The import used to quote the recorder twice and the builder could hide a row
+// it never rendered (lib/proposal-audit.js says how); both are fixed where items are assembled, but the
+// snapshot rule means proposals already sent keep what they were sent with. This says which ones and what
+// the duplicates cost. It writes nothing — correcting a job is a decision taken per job, in the builder.
+function ProposalAuditCard({ onFlash }) {
+  const [busy, setBusy] = useState(false);
+  const [rep, setRep] = useState(null);
+  const [open, setOpen] = useState(null);     // which kind is expanded (one at a time)
+
+  const run = async () => {
+    setBusy(true); setOpen(null);
+    const r = await runProposalAuditAction().catch(() => ({ error: "Failed" }));
+    setBusy(false);
+    if (r?.error) { onFlash?.(r.error); return; }
+    setRep(r.report);
+    onFlash?.(r.report.affected ? `${r.report.affected} proposal${r.report.affected === 1 ? "" : "s"} to look at` : "Nothing to fix");
+  };
+
+  return (
+    <div className="kv-card">
+      <div className="kv-head">
+        <div>
+          <div className="kv-title">Proposal audit</div>
+          <div className="kv-sub">Duplicate recorders, package headers priced on top of their own parts, $0 placeholder rows. Read-only — nothing is rewritten, least of all a signed proposal.</div>
+        </div>
+        <button className="kv-addbtn" disabled={busy} onClick={run}>{busy ? "Scanning\u2026" : "Run"}</button>
+      </div>
+
+      {rep && (
+        <div className="kv-list">
+          <div className="pa-sum">
+            <span>{rep.scanned} scanned</span>
+            <span>{rep.affected} to look at</span>
+            {rep.overcharge > 0 && <b className="pa-money">${rep.overcharge.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} over-quoted</b>}
+          </div>
+          {!rep.groups.length && <div className="kv-row"><div className="kv-main kv-sub">Every proposal adds up.</div></div>}
+          {rep.groups.map((g) => (
+            <div key={g.kind} className="kv-row pa-row">
+              <div className="kv-main">
+                <button type="button" className="pa-kind" aria-expanded={open === g.kind} onClick={() => setOpen(open === g.kind ? null : g.kind)}>
+                  {g.money && <span className="pa-dot" aria-hidden="true" />}
+                  {g.label}
+                  <span className="pa-n">{g.count}</span>
+                  {g.amount > 0 && <span className="pa-amt">${g.amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>}
+                </button>
+                {open === g.kind && (
+                  <div className="pa-find">
+                    {g.findings.map((f, i) => (
+                      <a key={i} className="pa-item" href={`/project/${f.project}`}>
+                        <b>{f.customer || f.project}</b>
+                        <span className="pa-meta">v{f.version} {f.state} \u00b7 {f.service}</span>
+                        <span className="pa-detail">{f.detail}</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function FeatureFlagsCard({ flags = {}, onFlash }) {
   const [on, setOn] = useState(!!flags.customerPortalV2);
   const [busy, setBusy] = useState(false);
@@ -564,6 +629,7 @@ export default function DevClient({ user, alerts, tasks: initTasks, sampleProjec
 
         {/* API key vault */}
         <ApiKeysCard secrets={secrets} onFlash={flash} />
+        <ProposalAuditCard onFlash={flash} />
         <FeatureFlagsCard flags={flags} onFlash={flash} />
         <TwoFactorCard twoFactor={twoFactor} onFlash={flash} />
         <BackupCard onFlash={flash} />
@@ -718,6 +784,21 @@ const DV_CSS = `
 .apx .kv-addbtn:disabled,.apx .kv-ghostbtn:disabled{opacity:.45;cursor:default}
 .apx .kv-ghostbtn{flex-shrink:0;background:transparent;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:7px 14px;font-size:.8rem;font-weight:600;font-family:inherit;cursor:pointer}
 .apx .kv-addform{display:flex;gap:8px;padding:12px 18px;border-bottom:1px solid var(--line);background:#fbfaf8}
+/* Proposal audit */
+.apx .pa-sum{display:flex;gap:16px;align-items:baseline;padding:12px 18px;border-bottom:1px solid var(--line);font-size:.8rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.apx .pa-money{color:#B4482E}
+.apx .pa-row{padding:0}
+.apx .pa-kind{display:flex;align-items:center;gap:10px;width:100%;background:none;border:none;padding:13px 18px;font:inherit;font-size:.84rem;font-weight:600;color:var(--ink);text-align:left;cursor:pointer}
+.apx .pa-dot{width:6px;height:6px;border-radius:50%;background:#B4482E;flex-shrink:0}
+.apx .pa-n{margin-left:auto;color:var(--muted);font-weight:500;font-variant-numeric:tabular-nums}
+.apx .pa-amt{color:#B4482E;font-variant-numeric:tabular-nums}
+.apx .pa-find{display:flex;flex-direction:column;border-top:1px solid var(--line)}
+.apx .pa-item{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;padding:10px 18px;border-bottom:1px solid var(--line);text-decoration:none;color:inherit}
+.apx .pa-item:last-child{border-bottom:none}
+.apx .pa-item:hover{background:var(--bg-soft,#faf9f7)}
+.apx .pa-item b{font-size:.82rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.apx .pa-meta{font-size:.74rem;color:var(--muted);text-align:right}
+.apx .pa-detail{grid-column:1/-1;font-size:.76rem;color:var(--muted);line-height:1.4}
 .apx .kv-addkey{max-width:220px}
 .apx .kv-list{display:flex;flex-direction:column}
 .apx .kv-row{padding:14px 18px;border-bottom:1px solid var(--line);display:grid;grid-template-columns:1fr auto;gap:10px 14px;align-items:start}
