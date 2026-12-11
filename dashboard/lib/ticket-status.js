@@ -7,6 +7,7 @@
 // auto-close however old it gets, because if the office has not answered, the ticket is the
 // office's problem. It earns an overdue badge, not a closure.
 import { can } from "./roles.js";
+import { ticketCategoryLabel } from "./ticket-intake.js";
 
 export const TICKET_STATUSES = [
   { key: "new",     label: "New",     owes: "us",       clock: false },
@@ -83,4 +84,30 @@ export function sanitizeTicket(ticket, role) {
   if (can(role, "ticket.internal.view")) return ticket;
   const messages = (ticket.messages || []).filter((m) => !m.internal);
   return { ...ticket, messages };
+}
+
+// Everything a CUSTOMER's browser receives about a ticket, in one place. Notes are stripped first,
+// then an explicit whitelist is built — so no staff field (assignee, audience, priority, internal
+// ids, the project link) can ride along on a row that happens to carry it. Both customer-facing
+// surfaces render this and nothing else: the grant link at /t/<token> and /my-tickets/<id>.
+export function customerTicketView(ticket) {
+  if (!ticket) return null;
+  const safe = sanitizeTicket(ticket, "customer");
+  return {
+    ticketNo: safe.ticket_no,
+    subject: safe.subject,
+    category: safe.category ? ticketCategoryLabel(safe.category) : null,
+    status: ticketStatusLabel(safe.status),
+    owes: ticketOwes(safe.status),
+    closed: !ticketIsOpen(safe.status),
+    createdAt: safe.created_at,
+    updatedAt: safe.updated_at,
+    messages: (safe.messages || []).map((m) => ({
+      id: m.id,
+      mine: m.author_role === "customer",
+      author: m.author_role === "customer" ? (safe.requester_name || m.author_name || "You") : (m.author_name || "IOT TECHS"),
+      body: m.body,
+      at: m.created_at,
+    })),
+  };
 }

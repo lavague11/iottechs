@@ -7,6 +7,7 @@ import AdminShell from "../../components/admin-shell";
 import ConfirmDialog from "../../components/confirm-dialog";
 import { can } from "../../../lib/roles";
 import { TICKET_STATUSES, ticketStatusKey, ticketStatusLabel, ticketIsOpen, ticketOwes, ticketDaysSince, ticketCloseReasonLabel } from "../../../lib/ticket-status";
+import { TICKET_CATEGORIES, ticketCategoryKey } from "../../../lib/ticket-intake";
 import { postMessageAction, updateTicketAction, deleteTicketAction } from "../actions";
 
 const PRIORITIES = [["urgent", "Urgent"], ["medium", "Medium"], ["low", "Low"]];
@@ -34,6 +35,7 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
   const [seenStatus, setSeenStatus] = useState(ticket.status);
   if (seenStatus !== ticket.status) { setSeenStatus(ticket.status); setStatus(ticketStatusKey(ticket.status)); }
   const [priority, setPriority] = useState(ticket.priority);
+  const [category, setCategory] = useState(ticketCategoryKey(ticket.category));
   const [assignee, setAssignee] = useState(ticket.assignee_id ? String(ticket.assignee_id) : "");
   const [audience, setAudience] = useState(new Set(ticket.audienceList));
   const [err, setErr] = useState("");
@@ -80,6 +82,7 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
   }
   function onStatus(v, reason) { setStatus(v); saveField({ status: v, ...(reason ? { close_reason: reason } : {}) }, "Status updated"); }
   function onPriority(v) { setPriority(v); saveField({ priority: v }, "Priority updated"); }
+  function onCategory(v) { setCategory(v); saveField({ category: v }, "Category updated"); }
   function onAssignee(v) {
     setAssignee(v);
     const s = staff.find((x) => String(x.id) === v);
@@ -105,9 +108,11 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
           <h1>{ticket.subject}</h1>
           <div className="ph-sub">
             {ticket.ticket_no && <><b className="tk-no">{ticket.ticket_no}</b>{" · "}</>}
-            {ticket.project_customer || ticket.opened_by_name}
+            {ticket.requester_name || ticket.project_customer || ticket.opened_by_name}
+            {ticket.requester_phone && <> · <a href={`tel:${ticket.requester_phone}`} className="idlink">{ticket.requester_phone}</a></>}
+            {ticket.requester_email && <> · <a href={`mailto:${ticket.requester_email}`} className="idlink">{ticket.requester_email}</a></>}
             {ticket.access_id && <> · <Link href={`/project/${ticket.access_id}`} className="idlink">{ticket.access_id} →</Link></>}
-            {" · "}opened by <b style={{ textTransform: "capitalize" }}>{ticket.opened_by_name} ({ticket.opened_by_role})</b>
+            {!ticket.requester_name && <>{" · "}opened by <b style={{ textTransform: "capitalize" }}>{ticket.opened_by_name} ({ticket.opened_by_role})</b></>}
           </div>
         </div>
 
@@ -161,6 +166,11 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
                 {owes === "us" ? "Waiting on us" : owes === "customer" ? `Waiting on the customer${waiting > 0 ? ` · ${waiting}d` : ""}` : ticketStatusLabel(status)}
                 {done && ticket.close_reason ? ` · ${ticketCloseReasonLabel(ticket.close_reason)}` : ""}
               </div>
+              <label className="tk-f"><span>Category</span>
+                <select className="usel" value={category} onChange={(e) => onCategory(e.target.value)} disabled={!canManage || pending}>
+                  {TICKET_CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                </select>
+              </label>
               <label className="tk-f"><span>Priority</span>
                 <select className="usel" value={priority} onChange={(e) => onPriority(e.target.value)} disabled={!canManage || pending}>
                   {PRIORITIES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}

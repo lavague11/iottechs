@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { parseToken, makeApptToken } from "../../lib/auth";
-import { getOwnedProjectsForCustomer, getUserById, getServiceCallsForCustomer, getProjectCameraLabels, buildStageFacts, getStageAcceptances, getToolData, getProjectFinancialState, getActiveProposal } from "../../lib/db";
+import { getOwnedProjectsForCustomer, getUserById, getServiceCallsForCustomer, getTicketsForCustomer, getProjectCameraLabels, buildStageFacts, getStageAcceptances, getToolData, getProjectFinancialState, getActiveProposal } from "../../lib/db";
+import { ticketIsOpen, ticketOwes, ticketStatusLabel } from "../../lib/ticket-status";
 import { buildMyProjectCard } from "../../lib/my-projects-card";
 import { financeSummary, pickUpcomingAppt } from "../../lib/customer-portal";
 import MyProjectsClient from "./my-projects-client";
@@ -64,5 +65,15 @@ export default async function MyProjectsPage() {
     project_access_id: c.project_access_id || null,   // which project this call is about (for the 1-open-per-project rule)
   }));
 
-  return <MyProjectsClient user={user} projects={projects} serviceCalls={serviceCalls} />;
+  // Their own support requests (docs/ticketing.md §9), whitelisted the same way: a number, a
+  // subject, where it stands. Renders only when they have one.
+  const tickets = (user ? getTicketsForCustomer({ userId: user.id, email: user.email, phone: user.phone }) : [])
+    .slice(0, 8)
+    .map((t) => ({
+      id: t.id, ticketNo: t.ticket_no, subject: t.subject,
+      status: ticketStatusLabel(t.status), open: ticketIsOpen(t.status), owes: ticketOwes(t.status),
+      updated_at: t.updated_at,
+    }));
+
+  return <MyProjectsClient user={user} projects={projects} serviceCalls={serviceCalls} tickets={tickets} />;
 }

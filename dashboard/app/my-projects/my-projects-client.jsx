@@ -2,6 +2,7 @@
 import { svcIsOpen, svcStepIndex } from "../../lib/svc-status";
 import { statusToneHex } from "../../lib/project-status";
 import { projectCardAction } from "../../lib/my-projects-card";
+import { TICKET_CATEGORIES, validateIntake } from "../../lib/ticket-intake";
 
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
@@ -217,27 +218,35 @@ function ExistingProjectForm({ user, projects, openSvcProjectIds, actionLabel, p
   );
 }
 
+// A question is a TICKET, not a lead. This used to POST to /api/demo, which created a project in
+// the CRM pipeline every time a customer asked something — the request and the work are different
+// things (docs/ticketing.md §2). No subject field: it is derived from what they write.
 function QuestionForm({ user, onDone }) {
-  const [subject, setSubject] = useState("");
+  const [category, setCategory] = useState("question");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   async function submit(e){
-    e.preventDefault(); setErr(""); setBusy(true);
+    e.preventDefault(); setErr("");
+    const payload = { name: user?.name||"", email: user?.email||"", phone: user?.phone||"", category, message };
+    const v = validateIntake(payload);
+    if (v.error) { setErr(v.error); return; }
+    setBusy(true);
     try {
-      const r = await fetch("/api/demo",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
-        name: user?.name||"", email: user?.email||"", phone: user?.phone||"",
-        service: "Question", message: subject ? `[${subject}] ${message}` : message,
-      })});
+      const r = await fetch("/api/ticket",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
       const j = await r.json();
       if(j.ok) onDone(j);
-      else setErr(j.error||"Something went wrong.");
-    } catch { setErr("Connection error."); }
-    setBusy(false);
+      else { setErr(j.error||"Something went wrong."); setBusy(false); }
+    } catch { setErr("Connection error."); setBusy(false); }
   }
   return (
     <form onSubmit={submit} className="am-form">
-      <div className="am-field"><label>Subject <span className="am-opt">(optional)</span></label><input value={subject} onChange={e=>setSubject(e.target.value)} placeholder="What's your question about?"/></div>
+      <div className="am-field">
+        <label>What's it about?</label>
+        <select value={category} onChange={e=>setCategory(e.target.value)}>
+          {TICKET_CATEGORIES.map((c)=>(<option key={c.key} value={c.key}>{c.label}</option>))}
+        </select>
+      </div>
       <div className="am-field"><label>Message</label><textarea value={message} onChange={e=>setMessage(e.target.value)} rows={5} placeholder="Ask us anything — we'll get back to you shortly." required/></div>
       {err && <div className="am-err">{err}</div>}
       <button className="am-submit" type="submit" disabled={busy}>{busy?"Sending…":"Submit"}</button>
@@ -258,6 +267,7 @@ function ChoiceCard({ icon, title, sub, onClick, tone = "slate" }) {
 function SuccessView({ name, data, onClose }) {
   const pid = data?.accessId;
   const pin = data?.customerPin;
+  const tkt = data?.ticketNo;
   return (
     <div className="am-success">
       <div className="am-check-wrap">
@@ -265,8 +275,18 @@ function SuccessView({ name, data, onClose }) {
           <svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
         </div>
       </div>
-      <h3>Project Submitted{name ? `, ${firstName(name)}` : ""}.</h3>
-      <p className="am-success-sub">Your inquiry has been logged and a project has been created. Our team will be in touch shortly.</p>
+      <h3>{tkt ? "We have it" : "Project Submitted"}{name ? `, ${firstName(name)}` : ""}.</h3>
+      <p className="am-success-sub">{tkt
+        ? "Someone from the office will reply. You can follow it under Your requests."
+        : "Your inquiry has been logged and a project has been created. Our team will be in touch shortly."}</p>
+      {tkt && (
+        <div className="am-proj-card">
+          <div className="am-proj-row">
+            <span className="am-proj-lbl">Ticket</span>
+            <span className="am-proj-val">{tkt}</span>
+          </div>
+        </div>
+      )}
       {pid && (
         <div className="am-proj-card">
           <div className="am-proj-row">
@@ -281,7 +301,9 @@ function SuccessView({ name, data, onClose }) {
           )}
         </div>
       )}
-      <button className="am-submit am-done-btn" onClick={onClose}>Done</button>
+      {tkt
+        ? <a className="am-submit am-done-btn" href="/my-tickets" style={{ display: "block", textAlign: "center", textDecoration: "none" }}>My requests</a>
+        : <button className="am-submit am-done-btn" onClick={onClose}>Done</button>}
     </div>
   );
 }
@@ -450,7 +472,7 @@ function ActionModal({ type, user, projects, openSvcProjectIds, onClose }) {
 }
 
 // ─── Main Page ────────────────────────────────────────────────────────────────
-export default function MyProjectsClient({ user, projects, serviceCalls = [] }) {
+export default function MyProjectsClient({ user, projects, serviceCalls = [], tickets = [] }) {
   const cardRouter = useRouter();
   const [filter, setFilter]     = useState("all");
   const [userOpen, setUserOpen] = useState(false);
@@ -906,6 +928,32 @@ export default function MyProjectsClient({ user, projects, serviceCalls = [] }) 
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          </section>
+        )}
+
+        {/* MY REQUESTS — their support tickets. Renders only when they have one, and says which one
+            is waiting on THEM: that is the only row here that is a call to action. */}
+        {tickets.length > 0 && (
+          <section className="cp-section" id="requests">
+            <div className="cp-wrap">
+              <div className="cp-sec-head"><h2>My Requests</h2></div>
+              <div className="cp-proj-list">
+                {tickets.map((t) => (
+                  <Link key={t.id} href={`/my-tickets/${t.id}`} className="cp-proj cp-tkt">
+                    <div>
+                      <div className="p-top">
+                        <h4>{t.subject}</h4>
+                        <span className="cp-status" style={{ "--st": statusToneHex(t.owes === "customer" ? "gold" : t.open ? "neutral" : "green") }}>
+                          {t.owes === "customer" ? "Needs you" : t.status}
+                        </span>
+                      </div>
+                      <div className="p-addr">{t.ticketNo}</div>
+                    </div>
+                    <div className="cp-p-act"><span className="cp-view">Open →</span></div>
+                  </Link>
+                ))}
               </div>
             </div>
           </section>

@@ -776,6 +776,11 @@ function init() {
     const tkCols = db.prepare("PRAGMA table_info(tickets)").all().map((c) => c.name);
     for (const [col, ddl] of [
       ["ticket_no",      "TEXT"],              // "TKT-1001"
+      ["category",       "TEXT"],              // the office's axis (lib/ticket-intake.js), separate from priority
+      ["source",         "TEXT"],              // staff | portal | public — how the request arrived
+      ["requester_name",  "TEXT"],             // a public requester is not a users row, so they are
+      ["requester_email", "TEXT"],             // recorded on the ticket itself; a signed-in customer
+      ["requester_phone", "TEXT"],             // still gets these filled, from their own account
       ["awaiting_since", "TEXT"],              // stamped on entering `pending`, cleared on leaving it
       ["pending_round",  "INTEGER DEFAULT 0"], // each round of "we asked" gets its own nudge + closure
       ["first_reply_at", "TEXT"],              // first-response time, for the office
@@ -796,7 +801,26 @@ function init() {
     // time. `close_reason` stays NULL — we genuinely do not know why they were closed.
     db.exec("UPDATE tickets SET solved_at = updated_at WHERE status = 'solved' AND solved_at IS NULL");
     db.exec("UPDATE tickets SET closed_at = updated_at WHERE status = 'closed' AND closed_at IS NULL");
+    db.exec("UPDATE tickets SET source = 'staff' WHERE source IS NULL");
+    db.exec("CREATE INDEX IF NOT EXISTS idx_tickets_requester ON tickets(requester_email)");
   }
+  // The read-back grant for a requester with no login (docs/ticketing.md §9). The token is stored
+  // HASHED — the plaintext exists only in the link we send — and grants exactly one ticket's public
+  // thread plus the right to reply to it. See lib/ticket-access.js.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ticket_grants (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id  INTEGER NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      email      TEXT,
+      uses       INTEGER NOT NULL DEFAULT 0,
+      used_at    TEXT,
+      revoked_at TEXT,
+      expires_at TEXT NOT NULL,
+      created_at TEXT DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_ticket_grants_ticket ON ticket_grants(ticket_id)");
   // ---- Service calls (TRACE) ----
   // A service call is its OWN entity, not a project. Own SVC#### id series, own stage flow, its own
   // PIN gate. Add-on cameras still become projects; this is the fault-report / diagnostic / billing
@@ -4994,6 +5018,50 @@ export function createTicket({ access_id, subject, status, priority, opened_by_i
   return id;
 }
 
+// A customer's own request, from the portal or the public form (docs/ticketing.md §2, §9). It opens
+// in `new` — nobody on this side has answered it yet — and the requester is recorded ON THE TICKET,
+// because a public requester may have no users row and may never get one.
+//
+// A project reference is honoured ONLY when the requester proves they own it: the email or phone
+// they gave has to match the project's contact. Without that check anyone who knew a project id
+// could staple a stranger's job to their request. An unproven reference is dropped, not rejected —
+// the office can link it by hand, and the request still gets through.
+export function createCustomerTicket({ name, email, phone, category, subject, message, project, source = "public", user = null }) {
+  const digits = (v) => String(v || "").replace(/\D/g, "");
+  let job = project ? getJobByAccessId(project) : null;
+  if (job) {
+    const phoneOwns = digits(phone).length >= 7 && digits(phone) === digits(job.contact_phone);
+    const emailOwns = email && job.contact_email && String(email).toLowerCase() === String(job.contact_email).trim().toLowerCase();
+    if (!phoneOwns && !emailOwns) job = null;
+  }
+  const account = user?.id ? getUserById(user.id) : findCustomerByIdentity(email, phone);
+  const id = createTicket({
+    access_id: job?.access_id || null,
+    subject, status: "new", priority: "medium",
+    opened_by_id: account?.role === "customer" ? account.id : null,
+    opened_by_name: name || account?.name || null,
+    opened_by_role: "customer",
+    audience: "admin,manager,sales,tech,customer",
+    body: message,
+  });
+  db.prepare("UPDATE tickets SET category = ?, source = ?, requester_name = ?, requester_email = ?, requester_phone = ? WHERE id = ?")
+    .run(category || "other", source, name || null, email || null, phone || null, id);
+  return getTicketById(id);
+}
+
+// A customer's own tickets — matched the way service calls are (intake often captures phone only),
+// plus anything opened under their account. Closed ones come back too: a customer looking for "that
+// thing I reported" is usually looking for a finished one.
+export function getTicketsForCustomer({ userId = null, email = null, phone = null } = {}) {
+  const d = String(phone || "").replace(/\D/g, "");
+  const e = String(email || "").trim().toLowerCase();
+  return db.prepare("SELECT * FROM tickets ORDER BY id DESC").all().filter((t) => {
+    if (userId && Number(t.opened_by_id) === Number(userId)) return true;
+    if (e && t.requester_email && String(t.requester_email).toLowerCase() === e) return true;
+    return d.length >= 7 && String(t.requester_phone || "").replace(/\D/g, "") === d;
+  }).map(decorateTicket);
+}
+
 // ===========================================================================
 // Service calls (TRACE) — Phase 1 data layer
 // ===========================================================================
@@ -6189,7 +6257,7 @@ export function updateTicket(id, fields) {
   if (!cur) return;
   const sets = [], vals = [];
   const put = (col, v) => { sets.push(`${col} = ?`); vals.push(v); };
-  for (const k of ["subject", "priority", "assignee_id", "assignee_name", "audience"]) {
+  for (const k of ["subject", "priority", "category", "assignee_id", "assignee_name", "audience"]) {
     if (fields[k] !== undefined) put(k, fields[k]);
   }
   if (fields.status !== undefined) {

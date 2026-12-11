@@ -87,11 +87,13 @@ test("every family is declared once, globally, for the whole app", () => {
 test("the components that used an @import now rely on the global declaration", () => {
   for (const f of ["app/components/admin-shell.jsx", "app/my-projects/my-projects-client.jsx",
                    "app/project/[accessId]/gateway-client.jsx", "app/report-issue/report-issue-client.jsx",
-                   "app/welcome/[appId]/welcome-client.jsx"]) {
+                   "app/components/public-form-css.js", "app/welcome/[appId]/welcome-client.jsx"]) {
     const s = read(f);
     assert.ok(!/@import url\(/.test(s), `${f} still has a CSS @import`);
-    // They still USE the families — that is the point; they just no longer fetch them.
-    assert.ok(FAMILIES.some((fam) => s.includes(fam)), `${f} no longer references the brand fonts at all`);
+    // They still USE the families — that is the point; they just no longer fetch them. A page whose
+    // stylesheet now lives in the shared public-form sheet is covered by that sheet instead.
+    const viaShared = /public-form-css/.test(s) && FAMILIES.some((fam) => read("app/components/public-form-css.js").includes(fam));
+    assert.ok(viaShared || FAMILIES.some((fam) => s.includes(fam)), `${f} no longer references the brand fonts at all`);
   }
 });
 

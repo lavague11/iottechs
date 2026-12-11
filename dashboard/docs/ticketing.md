@@ -3,8 +3,8 @@
 Customer-facing support tickets: a number the customer can quote, a thread they can follow by email, files
 on both sides, and a Pending clock that nudges once and then closes rather than letting a request rot.
 
-Decided with the owner, 2026-12-11. Status: **phases 1–2 built** (§12); §3–4, §7 and the clock's stamps
-are live, the sweep and everything from §6 on is still spec. Marked _exists_ = was already there before
+Decided with the owner, 2026-12-11. Status: **phases 1–3 built** (§12) — a customer can open a ticket,
+and read and answer it; the clock's stamps are live but the SWEEP (§5) and the email (§6) are not. Marked _exists_ = was already there before
 this document. Repo is the source of truth; the Vault copy is a mirror.
 
 ---
@@ -253,13 +253,20 @@ A public requester has no login, so reading the thread back needs a grant. Two e
 - the **PIN gate** (`service_calls.customer_pin`, last 4 of phone), or
 - a **random expiring token, hashed, bound to the ticket** — exactly what `lib/esign/session.js` does.
 
-Recommendation: the esign-style token in the email link, because a public requester may be someone with no
-relationship to us and "last 4 of your phone" is weak when the phone number is in the email we just sent.
-PIN stays for customers who have one.
+**Built as the esign-style token** (`lib/ticket-access.js`, table `ticket_grants`): random, stored hashed,
+bound to one ticket, 30 days, revocable, sliding on use. A public requester may be someone with no
+relationship to us, and "last 4 of your phone" is weak when the phone number is in the email we just sent.
+The link grants the least it can — that ticket's PUBLIC messages and a reply, nothing else — so a leaked
+link exposes one conversation, the same exposure as the email it arrived in. Minting again for the same
+requester REVOKES the previous link, so the newest email always carries the only working one. The page is
+`noindex` + `no-referrer`, because a credential in a URL must not reach a search engine or a Referer header.
 
-Spam: the public form needs a rate limit per email/IP and a honeypot. **No CAPTCHA** — this codebase does
-not have one and adding a third-party one to a support form is a poor trade. State the limit explicitly
-before building.
+A signed-in customer never needs a token: `/my-tickets` and `/my-tickets/<id>` authorize from the session
+and render the same view. One thread component, two authorizations.
+
+Spam: **5 submissions per 10 minutes, per IP and per email** — the same numbers `/api/service-call`
+already uses, rather than a second set of limits to keep in step — plus a honeypot field. **No CAPTCHA**:
+this codebase does not have one and adding a third-party one to a support form is a poor trade.
 
 ---
 
@@ -279,7 +286,8 @@ in `service` that becomes a service call hands its category over at conversion.
 Shipped in phase 1: `ticket_no`, `awaiting_since`, `pending_round`, `first_reply_at`, `solved_at`,
 `closed_at`, `close_reason`, and `ticket_messages.internal` (phase 2). The clock's two columns went in
 with the rest so a ticket is never in a state its own timestamps contradict — only the SWEEP waits for
-phase 5. `category`, the `requester_*` trio and `service_call_id` wait for the phase that reads them.
+phase 5. Phase 3 added `category`, `source` (staff | portal | public) and the `requester_*` trio, plus the
+new `ticket_grants` table. `service_call_id` waits for phase 7.
 
 ```sql
 -- tickets
@@ -317,16 +325,21 @@ Each phase ends shippable, with `npm test` and `npm run build` green.
    `updateTicket` decides what a status means for the stamps, `addTicketMessage` moves it on events.
 2. **Internal notes.** ✅ `ticket_messages.internal`, `sanitizeTicket` stripping server-side before the
    thread is serialized, `ticket.internal.view` / `.write` in `roles.js`, the three-mode composer.
-3. **Customer intake.** Portal form + public form, requester columns, the read-back grant (§9), rate limit.
+3. **Customer intake.** ✅ Public form at `/help` (the general door; `/report-issue` keeps the broken-now
+   express lane), the portal's "Quick Question" — which used to POST to `/api/demo` and created a LEAD
+   PROJECT for every question — `POST /api/ticket`, requester + category + source columns, the grant
+   (§9), the throttle and honeypot, `/my-tickets` for a signed-in customer, and `My Requests` on the
+   customer home. The subject is DERIVED from the message: a customer does not title their own problem.
 4. **Email.** Sends 1–4 behind the existing dormancy. `ticket_events` lands here as the claim ledger.
 5. **The Pending clock.** `lib/ticket-sweep.js`, boot scheduler, `/api/cron/tickets`, nudge + auto-close,
    the "no nudge, no close" guard.
 6. **Attachments.** `ticket_attachments`, the `ticket` media kind, the customer upload grant, the serve gate.
 7. **Ticket → service call.** Conversion, both-way link, category hand-over, shared closure.
 
-Phases 1–2 are done — they were cheap, pure gain, and phase 3 was unsafe without phase 2. Tests:
-`tests/ticket-status.test.mjs`. Phase 3 is the next one, and it is the first that lets anyone outside the
-office create or read a ticket.
+Phases 1–3 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`. Phase 4
+(email) is next, and until `RESEND_API_KEY` is set the confirmation screen's link is the only way a
+public requester reaches their ticket — which is why the grant is minted at intake rather than waiting
+for the email that will carry it.
 
 ---
 
