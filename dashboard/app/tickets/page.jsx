@@ -1,9 +1,15 @@
+import { redirect } from "next/navigation";
 import { getTickets } from "../../lib/db";
 import { getSessionUser, getNotifSummary } from "../../lib/session";
+import { can } from "../../lib/roles";
 import TicketsClient from "./tickets-client";
 
 export default async function TicketsPage() {
   const user   = await getSessionUser();
+  // The queue is STAFF furniture. `audience` says who a ticket concerns, and every customer-facing
+  // ticket lists "customer" in it — so gating this page on the audience alone let any signed-in
+  // customer read the whole queue. Their own requests are at /my-tickets (docs/ticketing.md §9).
+  if (!can(user.role, "ticket.queue.view")) redirect("/my-tickets");
   const alerts = getNotifSummary(user.id);
 
   let tickets = getTickets();

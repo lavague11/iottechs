@@ -74,8 +74,11 @@ test("the grant is hashed, bound to one ticket, and grants the least it can", ()
   assert.match(access, /timingSafeEqual/);
   assert.match(access, /revoked_at/);
   assert.match(access, /expires_at/);
-  assert.match(access, /UPDATE ticket_grants SET revoked_at = datetime\('now'\) WHERE ticket_id = \? AND revoked_at IS NULL AND COALESCE\(email/,
-    "minting replaces the previous link for that requester");
+  // Phase 4 revised this: minting no longer revokes the previous link, it retires only the oldest
+  // beyond GRANT_KEEP_LIVE, so an email we sent earlier still opens the thread. See
+  // tests/ticket-email.test.mjs for that rule; here, only that a mint is SCOPED to one requester.
+  assert.match(access, /revoked_at IS NULL AND COALESCE\(email,''\) = COALESCE\(\?,''\)/,
+    "a mint only ever touches that requester's own links");
   assert.match(dbSrc, /CREATE TABLE IF NOT EXISTS ticket_grants/);
   assert.match(dbSrc, /token_hash TEXT NOT NULL UNIQUE/);
 });

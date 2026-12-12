@@ -22,13 +22,27 @@ const iso = (ms) => new Date(ms).toISOString().slice(0, 19).replace("T", " ");
 
 export const grantPath = (token) => `/t/${token}`;
 
-// Mint a grant for a ticket. One live grant per (ticket, email): minting again replaces the old one,
-// so the latest email always carries the only working link and an old forwarded one stops working.
-export function mintTicketGrant(ticketId, { email = null, ttlDays = GRANT_TTL_DAYS, now = Date.now() } = {}) {
+// How many of a requester's links stay live at once. Phase 3 revoked the previous grant on every
+// mint, so "the latest email carries the only working link". Phase 4 made that wrong: once each
+// email carries a link, the customer opening the FIRST email we sent them would hit a dead end on
+// their own thread. Revocation bought nothing either — the newest email is exactly as leakable as
+// the old one, and the plaintext token is unrecoverable, so an existing grant cannot be re-sent.
+// So several links may be live, each for the same one ticket, each expiring on its own, with the
+// oldest beyond this many retired. Revoking ALL of them is still one call (revokeTicketGrants).
+export const GRANT_KEEP_LIVE = 5;
+
+// Mint a grant for a ticket. The plaintext token is returned once, to be put in exactly one link;
+// only its hash is stored.
+export function mintTicketGrant(ticketId, { email = null, ttlDays = GRANT_TTL_DAYS, now = Date.now(), keep = GRANT_KEEP_LIVE } = {}) {
   const id = Number(ticketId);
   if (!id) return null;
   const key = String(email || "").trim().toLowerCase() || null;
-  h().prepare("UPDATE ticket_grants SET revoked_at = datetime('now') WHERE ticket_id = ? AND revoked_at IS NULL AND COALESCE(email,'') = COALESCE(?,'')").run(id, key);
+  h().prepare(`UPDATE ticket_grants SET revoked_at = datetime('now')
+     WHERE ticket_id = ? AND revoked_at IS NULL AND COALESCE(email,'') = COALESCE(?,'')
+       AND id NOT IN (SELECT id FROM ticket_grants
+                      WHERE ticket_id = ? AND revoked_at IS NULL AND COALESCE(email,'') = COALESCE(?,'')
+                      ORDER BY id DESC LIMIT ?)`)
+    .run(id, key, id, key, Math.max(0, Number(keep) - 1));
   const token = randomBytes(24).toString("base64url");
   h().prepare("INSERT INTO ticket_grants (ticket_id, token_hash, email, expires_at) VALUES (?,?,?,?)")
     .run(id, hashToken(token), key, iso(now + ttlDays * DAY_MS));

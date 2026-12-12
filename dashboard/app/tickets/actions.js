@@ -3,9 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { parseToken } from "../../lib/auth";
-import { getUserById, getTicketById, updateTicket, addTicketMessage, notifyRoles, getUserByEmail, createNotification, deleteTicket } from "../../lib/db";
+import { getUserById, getTicketById, updateTicket, addTicketMessage, notifyRoles, getUserByEmail, createNotification, deleteTicket, logTicketEvent } from "../../lib/db";
 import { can } from "../../lib/roles";
-import { ticketStatusLabel } from "../../lib/ticket-status";
+import { ticketStatusKey, ticketStatusLabel } from "../../lib/ticket-status";
+import { emailTicketReply, emailTicketResolved } from "../../lib/ticket-emails";
 
 const STAFF = ["admin", "manager", "sales", "tech"];
 
@@ -39,12 +40,28 @@ function notifyParticipants(ticket, actor, title, body, { staffOnly = false } = 
 export async function postMessageAction(ticketId, body, { internal = false, ask = false } = {}) {
   const actor = await getActor();
   if (!actor) return { error: "Unauthorized." };
+  // STAFF composer. Being signed in was never enough: without this, any customer account could post
+  // into any ticket by id, under its own role. A customer writes through their own actions, where
+  // ownership is proved first — replyAsCustomerAction (the account) or replyWithGrantAction (the
+  // link). docs/ticketing.md §9.
+  if (!can(actor.role, "ticket.reply")) return { error: "Unauthorized." };
   if (!String(body || "").trim()) return { error: "Message is empty." };
   if (internal && !can(actor.role, "ticket.internal.write")) return { error: "You cannot add an internal note." };
   const ticket = getTicketById(ticketId);
   if (!ticket) return { error: "Ticket not found." };
 
-  addTicketMessage(ticketId, { author_id: actor.id, author_name: actor.name, author_role: actor.role, body, internal, ask: ask && !internal });
+  const messageId = addTicketMessage(ticketId, { author_id: actor.id, author_name: actor.name, author_role: actor.role, body, internal, ask: ask && !internal });
+
+  // Send 3 (docs/ticketing.md §6) — only ever for a PUBLIC reply. The ticket is re-read because
+  // the ladder has just moved underneath it: an Ask leaves it pending, and that is what decides
+  // whether the email quotes the clock. An internal note takes neither branch.
+  if (!internal) {
+    const after = getTicketById(ticketId);
+    await emailTicketReply(after || ticket, { body, messageId, authorName: actor.name || "IOT TECHS" });
+  } else {
+    logTicketEvent(ticketId, { key: `note:${messageId}`, kind: "note", actor_name: actor.name || actor.role });
+  }
+
   notifyParticipants(ticket, actor,
     internal ? `Note on: ${ticket.subject}` : `Reply on: ${ticket.subject}`,
     `${actor.name || actor.role}: ${String(body).slice(0, 80)}`,
@@ -65,7 +82,18 @@ export async function updateTicketAction(ticketId, fields) {
   if (!ticket) return { error: "Ticket not found." };
 
   updateTicket(ticketId, fields);
-  if (fields.status) notifyParticipants(ticket, actor, `${ticketStatusLabel(fields.status)}: ${ticket.subject}`, `Updated by ${actor.name || actor.role}`);
+  if (fields.status) {
+    const was = ticketStatusKey(ticket.status), now = ticketStatusKey(fields.status);
+    logTicketEvent(ticketId, { key: `status:${now}:${Date.now()}`, kind: "status", detail: `${was} → ${now}`, actor_name: actor.name || actor.role });
+    // Send 4. Solved is the moment the customer cares about; a closure gets its reason. The quiet
+    // solved → closed tidy-up says nothing, because the customer has already been told the answer
+    // and a second email about the same outcome is noise.
+    if (now !== was && (now === "solved" || (now === "closed" && was !== "solved"))) {
+      const after = getTicketById(ticketId);
+      await emailTicketResolved(after || ticket, { reason: after?.close_reason || fields.close_reason || (now === "solved" ? "answered" : null) });
+    }
+    notifyParticipants(ticket, actor, `${ticketStatusLabel(fields.status)}: ${ticket.subject}`, `Updated by ${actor.name || actor.role}`);
+  }
   revalidatePath(`/tickets/${ticketId}`);
   revalidatePath("/tickets");
   return { ok: true };

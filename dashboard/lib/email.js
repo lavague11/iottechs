@@ -137,11 +137,23 @@ export function renderEmail({ heading, intro, lines = [], ctaLabel, ctaUrl, foot
   </body></html>`;
 }
 
+// A link for an email: an app-relative path becomes absolute against APP_URL, an absolute URL is
+// left alone. Exported because senders that live in their own module (lib/ticket-emails.js) build
+// their own CTA and must not re-derive the base.
+export function absoluteUrl(path) {
+  const p = String(path || "");
+  if (!p) return null;
+  return /^https?:\/\//i.test(p) ? p : `${appUrl()}${p.startsWith("/") ? "" : "/"}${p}`;
+}
+
 function plainText({ heading, intro, lines = [], ctaLabel, ctaUrl }) {
   return [heading, "", intro, ...lines, ctaUrl ? `\n${ctaLabel}: ${ctaUrl}` : ""]
     .filter((s) => s !== undefined && s !== null)
     .join("\n");
 }
+
+// Same renderer, for a sender in its own module: every email keeps one plain-text alternative.
+export const renderEmailText = plainText;
 
 // ---- Customer-facing helper -------------------------------------------------
 // Resolve the project's customer contact and send. Import getJobByAccessId lazily so this
@@ -191,7 +203,7 @@ async function adminNotifyRecipients() {
 }
 
 // The BCC applied to every customer email: admin(s) + Maya, minus the customer themselves.
-async function customerCopyBcc(toEmail) {
+export async function customerCopyBcc(toEmail) {
   const admins = await adminNotifyRecipients();
   const seen = new Set(), out = [];
   for (const e of [...admins, MAYA_EMAIL]) {
@@ -613,13 +625,15 @@ export async function emailHiringForStatus(app, status) {
 
 // Email the office (admin/manager) about a customer action — e.g. an appointment confirmation or a
 // reschedule/cancel request. Best-effort; never throws. Uses the branded template.
-export async function sendOfficeEmail({ subject, heading, lines = [], accessId } = {}) {
+export async function sendOfficeEmail({ subject, heading, intro = "", lines = [], accessId, ctaUrl: ctaPath = null, ctaLabel = null, footNote = null } = {}) {
   try {
     const { getUserEmailsByRoles } = await import("./db.js");
     const recips = getUserEmailsByRoles(["admin", "manager"]).filter((u) => u.email && u.email.includes("@"));
     if (!recips.length) return { ok: false, error: "no-office" };
-    const ctaUrl = accessId ? projectLink(accessId) : null;
-    const payload = { heading, intro: "", lines: (lines || []).filter(Boolean), ctaLabel: ctaUrl ? "Open Project" : null, ctaUrl, footNote: "You're receiving this as an IOT TECHS admin/manager." };
+    // `ctaUrl` is for office mail about something that is not a project — a ticket, for instance,
+    // which may have no project at all. A project still gets its own link for free.
+    const ctaUrl = ctaPath ? absoluteUrl(ctaPath) : (accessId ? projectLink(accessId) : null);
+    const payload = { heading, intro, lines: (lines || []).filter(Boolean), ctaLabel: ctaUrl ? (ctaLabel || "Open Project") : null, ctaUrl, footNote: footNote || "You're receiving this as an IOT TECHS admin/manager." };
     const html = renderEmail(payload);
     const text = plainText(payload);
     let sent = 0, i = 0;

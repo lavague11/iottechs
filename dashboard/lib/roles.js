@@ -99,6 +99,16 @@ const CAPS = {
   // check. A customer may hold a ticket in their own audience and still never see a note on it.
   "ticket.internal.view":  ["admin", "manager", "sales", "tech", "readonly"],
   "ticket.internal.write": ["admin", "manager", "sales", "tech"],
+  // The staff QUEUE at /tickets is a different question from "may this role see this ticket".
+  // `audience` says who a ticket concerns, and a customer-visible one necessarily lists "customer"
+  // — so gating the queue on the audience let ANY signed-in customer read every customer-facing
+  // ticket in the business. The queue is office furniture; a customer's own requests live on their
+  // own surfaces (/my-tickets, /t/<token>), built from `customerTicketView`. The audience filter
+  // still applies ON TOP of this, within staff.
+  "ticket.queue.view":     ["admin", "manager", "sales", "tech", "readonly"],
+  // Writing into the staff thread. Separate from the queue because `readonly` is an auditor: it
+  // reads the whole queue and writes nothing, so it must not get the composer with it.
+  "ticket.reply":          ["admin", "manager", "sales", "tech"],
   "cost.view":           ["admin", "manager"],
   // SEO engine (lib/seo.js, /dev/seo). Internal marketing tooling — staff only; customers never touch it.
   "seo.view":            ["admin", "manager"],

@@ -44,6 +44,11 @@ export const TICKET_CLOSE_REASONS = [
 ];
 export const ticketCloseReasonLabel = (key) => TICKET_CLOSE_REASONS.find((r) => r.key === key)?.label || "";
 
+// The Pending clock's thresholds, in calendar days (docs/ticketing.md §5). Defaults here, overridable
+// from the vault in the sweep that reads them — the numbers live in one place so the email that warns
+// the customer and the sweep that acts on them can never quote different figures.
+export const TICKET_CLOCK = { nudge: 3, autoclose: 5, solvedClose: 7 };
+
 // The number a customer quotes on the phone — plain decimal, derived from the row id so it is
 // unique and monotone without a second counter to keep in step. A gap means an archived ticket.
 export const makeTicketNo = (id) => `TKT-${1000 + Number(id)}`;

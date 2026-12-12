@@ -4,6 +4,7 @@ import { parseToken } from "../../../lib/auth";
 import { createCustomerTicket, getUserById, notifyRoles } from "../../../lib/db";
 import { validateIntake } from "../../../lib/ticket-intake";
 import { mintTicketGrant } from "../../../lib/ticket-access";
+import { emailTicketOpened } from "../../../lib/ticket-emails";
 
 // Public ticket intake (docs/ticketing.md §9). Every submission writes a real row, so it is
 // throttled per IP on the SAME numbers as /api/service-call — 5 in 10 minutes — rather than a
@@ -57,6 +58,10 @@ export async function POST(request) {
       type: "ticket", title: `New request — ${ticket.ticket_no}`,
       body: `${f.name}: ${f.subject}`, link: `/tickets/${ticket.id}`,
     });
+    // Sends 1 + 2 (docs/ticketing.md §6): the requester's confirmation and the office's heads-up.
+    // Awaited so a transport error is logged against this request, never thrown into it — the
+    // ticket is already saved and the confirmation screen must render either way.
+    await emailTicketOpened(ticket, { message: f.message }).catch(() => {});
     revalidatePath("/tickets");
 
     return Response.json({ ok: true, ticketNo: ticket.ticket_no, path: grant?.path || null, name: f.name.split(" ")[0] || "there" });

@@ -821,6 +821,25 @@ function init() {
     )
   `);
   db.exec("CREATE INDEX IF NOT EXISTS idx_ticket_grants_ticket ON ticket_grants(ticket_id)");
+  // Every notable thing that has happened to a ticket, append-only (docs/ticketing.md §5). It is
+  // the office's event history AND the send-once ledger: `customer_email_log` is keyed by project
+  // and a ticket may have none, so it cannot serve. The UNIQUE index on (ticket_id, key) is what
+  // makes an action unrepeatable — the sweep's arithmetic only decides WHEN something is due; the
+  // claim decides whether it has already happened.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ticket_events (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id  INTEGER NOT NULL,
+      key        TEXT NOT NULL,
+      kind       TEXT NOT NULL,
+      detail     TEXT,
+      actor_name TEXT,
+      result     TEXT,
+      created_at TEXT DEFAULT (datetime('now','localtime'))
+    )
+  `);
+  db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_events_claim ON ticket_events(ticket_id, key)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket ON ticket_events(ticket_id)");
   // ---- Service calls (TRACE) ----
   // A service call is its OWN entity, not a project. Own SVC#### id series, own stage flow, its own
   // PIN gate. Add-on cameras still become projects; this is the fault-report / diagnostic / billing
@@ -6308,8 +6327,9 @@ const TICKET_STAFF_ROLES = new Set(["admin", "manager", "sales", "tech"]);
 export function addTicketMessage(ticketId, { author_id, author_name, author_role, body, internal = 0, ask = false, opening = false }) {
   const t = db.prepare("SELECT status, first_reply_at FROM tickets WHERE id = ?").get(Number(ticketId));
   const note = internal ? 1 : 0;
-  db.prepare("INSERT INTO ticket_messages (ticket_id, author_id, author_name, author_role, body, internal) VALUES (?,?,?,?,?,?)")
+  const ins = db.prepare("INSERT INTO ticket_messages (ticket_id, author_id, author_name, author_role, body, internal) VALUES (?,?,?,?,?,?)")
     .run(Number(ticketId), author_id || null, author_name || null, author_role || null, String(body || "").trim(), note);
+  const messageId = Number(ins.lastInsertRowid);
   if (t && !note && !opening) {
     const staff = TICKET_STAFF_ROLES.has(String(author_role || ""));
     const next = ticketNext(t.status, staff ? (ask ? "staff_ask" : "staff_reply") : "customer_reply");
@@ -6320,6 +6340,44 @@ export function addTicketMessage(ticketId, { author_id, author_name, author_role
     if (staff && !next && ticketStatusKey(t.status) === "pending") db.prepare("UPDATE tickets SET awaiting_since = datetime('now') WHERE id = ?").run(Number(ticketId));
   }
   db.prepare("UPDATE tickets SET updated_at = datetime('now') WHERE id = ?").run(Number(ticketId));
+  return messageId;
+}
+
+// ---- Ticket events: the history, and the send-once ledger (docs/ticketing.md §5) -----------------
+// Append-only. `claimTicketEvent` takes the claim BEFORE the thing happens, which is what makes a
+// sweep safe to run twice; `releaseTicketEvent` gives it back only when the attempt genuinely
+// FAILED. A skip is not a failure: an email suppressed because email is switched off has had its
+// one chance, or every live ticket would get its whole backlog the moment a key is configured.
+export function claimTicketEvent(ticketId, key, { kind = "email", detail = null, actor_name = null } = {}) {
+  try {
+    const r = db.prepare("INSERT OR IGNORE INTO ticket_events (ticket_id, key, kind, detail, actor_name) VALUES (?,?,?,?,?)")
+      .run(Number(ticketId), String(key), String(kind), detail == null ? null : String(detail).slice(0, 400), actor_name || null);
+    return r.changes > 0;
+  } catch { return false; }   // never let a ledger problem send the same email twice
+}
+export function releaseTicketEvent(ticketId, key) {
+  try { db.prepare("DELETE FROM ticket_events WHERE ticket_id = ? AND key = ?").run(Number(ticketId), String(key)); } catch {}
+}
+export function noteTicketEvent(ticketId, key, result) {
+  try { db.prepare("UPDATE ticket_events SET result = ? WHERE ticket_id = ? AND key = ?").run(String(result || "").slice(0, 120), Number(ticketId), String(key)); } catch {}
+}
+export function ticketEventClaimed(ticketId, key) {
+  try { return !!db.prepare("SELECT 1 FROM ticket_events WHERE ticket_id = ? AND key = ?").get(Number(ticketId), String(key)); }
+  catch { return false; }
+}
+// A history line for something that is not a send and needs no claim — each one its own row, so the
+// key carries the moment that makes it unique.
+export function logTicketEvent(ticketId, { key, kind, detail = null, actor_name = null, result = null }) {
+  try {
+    db.prepare("INSERT OR IGNORE INTO ticket_events (ticket_id, key, kind, detail, actor_name, result) VALUES (?,?,?,?,?,?)")
+      .run(Number(ticketId), String(key), String(kind), detail == null ? null : String(detail).slice(0, 400), actor_name || null, result);
+  } catch {}
+}
+export function getTicketEvents(ticketId) {
+  try {
+    return db.prepare("SELECT id, key, kind, detail, actor_name, result, created_at FROM ticket_events WHERE ticket_id = ? ORDER BY id ASC")
+      .all(Number(ticketId)).map((r) => ({ ...r }));
+  } catch { return []; }
 }
 
 // ---- Notifications ----

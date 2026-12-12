@@ -3,9 +3,10 @@
 Customer-facing support tickets: a number the customer can quote, a thread they can follow by email, files
 on both sides, and a Pending clock that nudges once and then closes rather than letting a request rot.
 
-Decided with the owner, 2026-12-11. Status: **phases 1–3 built** (§12) — a customer can open a ticket,
-and read and answer it; the clock's stamps are live but the SWEEP (§5) and the email (§6) are not. Marked _exists_ = was already there before
-this document. Repo is the source of truth; the Vault copy is a mirror.
+Decided with the owner, 2026-12-11. Status: **phases 1–4 built** (§12) — a customer can open a ticket,
+read and answer it, and the four emails are wired behind the existing dormancy; the clock's stamps are
+live but the SWEEP (§5) is not. Marked _exists_ = was already there before this document. Repo is the
+source of truth; the Vault copy is a mirror.
 
 ---
 
@@ -191,11 +192,40 @@ Plus the two clock sends: the **nudge** (§5) and the **auto-close** notice, whi
 `close_reason = "no_response"`.
 
 An **internal note never emails the customer.** That is the whole point of having the distinction, so it
-gets a test, not a comment.
+gets a test, not a comment. The reply sender REFUSES a message flagged internal rather than filtering it,
+so a caller that gets the flag wrong fails loudly instead of mailing a private note to the customer.
 
 `sendCustomerEmail(accessId, …)` is project-scoped and cannot serve a ticket with no project: ticket email
 addresses the requester directly via `sendEmail({ to })`, with the office BCC'd on customer mail the way
 the existing customer sends do.
+
+**Built (phase 4).** `lib/ticket-email-copy.js` holds the WORDS, pure, so they can be asserted without a
+database — prose is the half most likely to drift and a wrong word in a closure notice is a real-world
+harm. `lib/ticket-emails.js` is the sending half: `onceForTicket` (the ticket twin of `onceForProject`,
+claiming through `ticket_events`), `emailTicketOpened` (1 + 2), `emailTicketReply` (3),
+`emailTicketResolved` (4) and `emailTicketNudge` (the §5 nudge, waiting for the sweep to call it).
+
+Decisions worth keeping:
+
+- **Who receives it** — `requester_email` first, then the linked project's contact. Null means nobody to
+  write to, which is not an error: plenty of tickets are internal.
+- **Send 4 fires on `solved`, and on `closed` only when the previous state was not solved.** The quiet
+  `solved → closed` tidy-up says nothing: the customer already has the answer and a second email about
+  the same outcome is noise. Keyed on the STAMP, so solve → reopen → solve tells them each time.
+- **Send 3 quotes the deadline only while the clock is actually running** (status `pending` after the
+  ladder has moved), and quotes `TICKET_CLOCK.autoclose`, the same number the sweep will act on.
+- **The office copy is claimed under its own key.** A customer send that skips — demo address, no
+  address — must not also silence the office, which is the half that makes someone answer the ticket.
+- **The office ledger records the truth.** `sendOfficeEmail` reports how many recipients it walked, so a
+  dormant no-op looked like a send; the ticket sender overrides that to `not-configured`, because phase 5
+  may only auto-close on a nudge that GENUINELY sent.
+- `sendOfficeEmail` gained `ctaUrl`/`ctaLabel`/`intro`/`footNote` so office mail can point at something
+  that is not a project. `absoluteUrl`, `renderEmailText` and `customerCopyBcc` are now exported from
+  `lib/email.js` for senders that live in their own module.
+
+**Not wired on purpose:** the staff- and system-opened tickets (reopen requests, PIN conflicts,
+appointments) still email nobody. Send 1 is a confirmation for a request the customer made; a ticket the
+office opened about them is not that, and their behaviour is unchanged by this phase.
 
 ---
 
@@ -257,9 +287,16 @@ A public requester has no login, so reading the thread back needs a grant. Two e
 bound to one ticket, 30 days, revocable, sliding on use. A public requester may be someone with no
 relationship to us, and "last 4 of your phone" is weak when the phone number is in the email we just sent.
 The link grants the least it can — that ticket's PUBLIC messages and a reply, nothing else — so a leaked
-link exposes one conversation, the same exposure as the email it arrived in. Minting again for the same
-requester REVOKES the previous link, so the newest email always carries the only working one. The page is
-`noindex` + `no-referrer`, because a credential in a URL must not reach a search engine or a Referer header.
+link exposes one conversation, the same exposure as the email it arrived in. The page is `noindex` +
+`no-referrer`, because a credential in a URL must not reach a search engine or a Referer header.
+
+**Revised in phase 4 — several links stay live.** Phase 3 revoked the previous grant on every mint, so
+"the newest email carries the only working link". Once each email carries a link that became wrong: the
+customer opening the FIRST email we sent them would hit a dead end on their own thread. Revocation bought
+nothing either — the newest email is exactly as leakable as the old one — and the plaintext token is
+unrecoverable by design, so an existing grant cannot be re-sent in a later email. So up to
+`GRANT_KEEP_LIVE` (5) links may be live per requester, each for the same one ticket, each expiring on its
+own, with the oldest beyond that retired. Revoking all of them is still one call (`revokeTicketGrants`).
 
 A signed-in customer never needs a token: `/my-tickets` and `/my-tickets/<id>` authorize from the session
 and render the same view. One thread component, two authorizations.
@@ -287,7 +324,8 @@ Shipped in phase 1: `ticket_no`, `awaiting_since`, `pending_round`, `first_reply
 `closed_at`, `close_reason`, and `ticket_messages.internal` (phase 2). The clock's two columns went in
 with the rest so a ticket is never in a state its own timestamps contradict — only the SWEEP waits for
 phase 5. Phase 3 added `category`, `source` (staff | portal | public) and the `requester_*` trio, plus the
-new `ticket_grants` table. `service_call_id` waits for phase 7.
+new `ticket_grants` table. Phase 4 added the `ticket_events` table below. `service_call_id` waits for
+phase 7.
 
 ```sql
 -- tickets
@@ -330,23 +368,44 @@ Each phase ends shippable, with `npm test` and `npm run build` green.
    PROJECT for every question — `POST /api/ticket`, requester + category + source columns, the grant
    (§9), the throttle and honeypot, `/my-tickets` for a signed-in customer, and `My Requests` on the
    customer home. The subject is DERIVED from the message: a customer does not title their own problem.
-4. **Email.** Sends 1–4 behind the existing dormancy. `ticket_events` lands here as the claim ledger.
+4. **Email.** ✅ Sends 1–4 behind the existing dormancy (`lib/ticket-email-copy.js` for the words,
+   `lib/ticket-emails.js` for the sending), `ticket_events` as the claim ledger, `onceForTicket`, and the
+   nudge's copy ready for the sweep to call. Two things it forced: the grant no longer revokes its
+   predecessor (§9), and the staff queue is now gated on a capability instead of the ticket's audience
+   (below).
 5. **The Pending clock.** `lib/ticket-sweep.js`, boot scheduler, `/api/cron/tickets`, nudge + auto-close,
    the "no nudge, no close" guard.
 6. **Attachments.** `ticket_attachments`, the `ticket` media kind, the customer upload grant, the serve gate.
 7. **Ticket → service call.** Conversion, both-way link, category hand-over, shared closure.
 
-Phases 1–3 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`. Phase 4
-(email) is next, and until `RESEND_API_KEY` is set the confirmation screen's link is the only way a
-public requester reaches their ticket — which is why the grant is minted at intake rather than waiting
-for the email that will carry it.
+Phases 1–4 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
+`tests/ticket-email.test.mjs`. Until `RESEND_API_KEY` is set the confirmation screen's link is still the
+only way a public requester reaches their ticket — which is why the grant is minted at intake and not
+left to the email that will carry it.
+
+### Fixed in passing (phase 4) — the staff queue was readable by any customer
+
+Found while tracing the sends with a customer session signed in. `/tickets` and `/tickets/<id>` gated on
+`audienceList.includes(user.role)`, and **every customer-facing ticket lists `customer` in its audience**
+— so any signed-in customer could read the whole queue: other people's subjects and names, the assignee,
+the priority, the audience editor and the staff directory. `postMessageAction` checked only that the
+caller was signed in, so a customer account could also post into any ticket by id, under its own role.
+Internal notes were never exposed (`sanitizeTicket` already stripped them), and nothing had exploited it.
+
+`audience` says who a ticket CONCERNS; it was never a gate for the office's own screens. Two new
+capabilities in `roles.js`: `ticket.queue.view` (admin · manager · sales · tech · readonly) for the pages,
+and `ticket.reply` (admin · manager · sales · tech) for the composer — separate, because `readonly` is an
+auditor that reads the queue and writes nothing. A customer is redirected to their own copy of the
+request rather than refused, so the redirect does not confirm that a ticket id exists. The audience
+filter still applies on top, within staff.
 
 ---
 
 ## 13. Open — needs an answer before the phase that touches it
 
 - **Video attachments** (§8). Recommendation: no at launch.
-- **Public-form rate limit** (§9) — what number, per email and per IP.
+- ~~**Public-form rate limit** (§9)~~ — answered in phase 3: 5 per 10 minutes, per IP and per email, the
+  numbers `/api/service-call` already uses.
 - **`solved → closed` at 7 days** (§4) — right, or should solved tickets just stay solved?
 - **First-response target.** `first_reply_at` is recorded from phase 1, but no SLA is enforced. If the
   office wants a target ("4 hours on urgent"), that is a later phase and needs the numbers.
