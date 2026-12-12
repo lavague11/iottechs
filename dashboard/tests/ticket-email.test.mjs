@@ -12,7 +12,7 @@ import path from "node:path";
 process.env.DB_DIR = mkdtempSync(path.join(tmpdir(), "tkt-email-"));
 process.env.EMAIL_DISABLED = "1";
 
-import { ticketEmailCopy, ticketRecipient, isDemoAddress } from "../lib/ticket-email-copy.js";
+import { ticketEmailCopy, ticketRecipient } from "../lib/ticket-email-copy.js";
 import { TICKET_CLOCK } from "../lib/ticket-status.js";
 import { can } from "../lib/roles.js";
 
@@ -92,8 +92,33 @@ test("the requester's own address wins; a project contact is the fallback", () =
   assert.equal(ticketRecipient({ requester_email: "jane@example.com", project_email: "owner@example.com" }).email, "jane@example.com");
   assert.equal(ticketRecipient({ subject: "internal only" }), null, "an internal ticket has nobody to write to, which is not an error");
   assert.equal(ticketRecipient(null), null);
-  assert.equal(isDemoAddress("demo@journey-test.local"), true, "a test run never reaches a real inbox");
-  assert.equal(isDemoAddress("jane@example.com"), false);
+});
+
+// A test run must never reach a real inbox, and a seeded @journey-test.local address is how a test
+// run is recognised. Every recipient list in lib/email.js dropped them EXCEPT the office one, which
+// read the users table raw — so a local demo-admin received every office send, and on a configured
+// host that is a hard bounce against our own sending domain on every ticket and appointment.
+test("every recipient list in email.js passes through the one demo-address rule", () => {
+  const email = read("../lib/email.js");
+  assert.match(email, /const DEMO_ADDR = \/@journey-test\\\.local\$\/i;/, "one definition");
+  assert.match(email, /export const isDemoAddress = \(e\) => DEMO_ADDR\.test\(String\(e \|\| ""\)\.trim\(\)\);/);
+
+  // The office list — the one that was missing it.
+  const at = email.indexOf("export async function sendOfficeEmail(");
+  const body = email.slice(at, email.indexOf("\n}", at));
+  assert.match(body, /getUserEmailsByRoles\(\["admin", "manager"\]\)[\s\S]{0,160}!isDemoAddress\(u\.email\)/,
+    "office mail must not be sent to a seeded test account");
+
+  // And the customer BCC list, which builds the office copy on every customer send.
+  const bat = email.indexOf("export async function customerCopyBcc(");
+  assert.ok(bat > 0);
+  const admins = email.slice(email.indexOf("async function adminNotifyRecipients("), bat);
+  assert.match(admins, /!isDemoAddress\(e\)/);
+
+  // The ticket sender uses the same rule rather than its own copy of the regex.
+  assert.match(senders, /isDemoAddress\(to\.email\)\) return \{ skipped: "demo" \}/);
+  assert.ok(!/journey-test/.test(code("../lib/ticket-emails.js")), "no second copy of the pattern");
+  assert.ok(!/journey-test/.test(code("../lib/ticket-email-copy.js")));
 });
 
 test("an internal note is REFUSED by the sender, not filtered out of it", () => {

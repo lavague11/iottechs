@@ -11,12 +11,12 @@
 // THE ONE RULE: an internal note never reaches the customer. The reply sender REFUSES a message
 // flagged internal rather than filtering it, so a caller that gets the flag wrong fails loudly
 // instead of mailing a private note to the customer. It has a test, not a comment.
-import { sendEmail, renderEmail, renderEmailText, absoluteUrl, customerCopyBcc, sendOfficeEmail, isDemoProject, emailEnabled } from "./email.js";
+import { sendEmail, renderEmail, renderEmailText, absoluteUrl, customerCopyBcc, sendOfficeEmail, isDemoProject, isDemoAddress, emailEnabled } from "./email.js";
 import { ticketStatusKey } from "./ticket-status.js";
 import { mintTicketGrant } from "./ticket-access.js";
-import { ticketEmailCopy, ticketRecipient, isDemoAddress } from "./ticket-email-copy.js";
+import { ticketEmailCopy, ticketRecipient } from "./ticket-email-copy.js";
 
-export { ticketEmailCopy, ticketRecipient, isDemoAddress };
+export { ticketEmailCopy, ticketRecipient };
 
 // ---- Send once, and only once -----------------------------------------------------------------
 // The ticket half of `onceForProject`: the claim is taken BEFORE the send and handed back only when

@@ -17,9 +17,12 @@ const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 // function is ever reworded, this test fails loudly rather than quietly passing against a stale copy.
 const isDemoProject = (() => {
   const src = read("../lib/email.js");
+  // isDemoProject leans on the module's one demo-ADDRESS rule, so the snippet has to carry both:
+  // from `const DEMO_ADDR` through the end of isDemoProject.
+  const from = src.indexOf("const DEMO_ADDR = ");
   const at = src.indexOf("export function isDemoProject(p) {");
-  assert.ok(at > -1, "isDemoProject still exists in lib/email.js");
-  const body = src.slice(at, src.indexOf("\n}", at) + 2).replace("export function", "function");
+  assert.ok(from > -1 && at > from, "isDemoProject + the demo-address rule still live in lib/email.js");
+  const body = src.slice(from, src.indexOf("\n}", at) + 2).replace(/export (function|const)/g, "$1");
   // eslint-disable-next-line no-new-func
   return new Function(`${body}; return isDemoProject;`)();
 })();

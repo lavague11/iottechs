@@ -222,6 +222,12 @@ Decisions worth keeping:
 - `sendOfficeEmail` gained `ctaUrl`/`ctaLabel`/`intro`/`footNote` so office mail can point at something
   that is not a project. `absoluteUrl`, `renderEmailText` and `customerCopyBcc` are now exported from
   `lib/email.js` for senders that live in their own module.
+- **Office mail had no demo guard.** Every other recipient list in `lib/email.js` dropped
+  `@journey-test.local`; `sendOfficeEmail` read the users table raw, so a seeded local demo admin
+  received every office send — a hard bounce against our own sending domain on every ticket,
+  appointment and reschedule the moment a key is configured. The rule is now ONE named predicate
+  (`isDemoAddress`, exported) instead of a regex each list remembered to repeat, which is exactly how
+  one list came to be missing it. Both lists go through it, and a test fails if either stops.
 
 **Not wired on purpose:** the staff- and system-opened tickets (reopen requests, PIN conflicts,
 appointments) still email nobody. Send 1 is a confirmation for a request the customer made; a ticket the

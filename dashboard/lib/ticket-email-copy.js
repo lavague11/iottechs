@@ -11,10 +11,6 @@ import { SUPPORT_PHONE } from "./nap.js";
 const firstNameOf = (s) => String(s || "").trim().split(/\s+/)[0] || "there";
 const quote = (body) => `“${String(body || "").trim().replace(/\s+/g, " ").slice(0, 600)}”`;
 
-// A demo/journey-test requester never receives mail — a test run must not reach a real inbox, and a
-// seeded address is how a test run is recognised.
-export const isDemoAddress = (e) => /@journey-test\.local$/i.test(String(e || "").trim());
-
 // Who the customer mail goes to. The requester columns come first: they are what the person who
 // opened the ticket actually typed. A staff-opened ticket on a project falls back to the project's
 // contact. Null means there is nobody to write to — not an error; plenty of tickets are internal.

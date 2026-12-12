@@ -188,8 +188,14 @@ function projectLink(accessId, open, sign) {
 // so a scheduled email always attaches the current version. Demo/test projects never send.
 const MAYA_EMAIL = "maya@iot-techs.com";
 
+// A seeded demo/journey-test address. The standing rule for this project is that a test run can never
+// reach a real inbox, and this is how a test run is recognised — so it is a predicate with a name
+// rather than a regex each sender remembers to repeat.
+const DEMO_ADDR = /@journey-test\.local$/i;
+export const isDemoAddress = (e) => DEMO_ADDR.test(String(e || "").trim());
+
 export function isDemoProject(p) {
-  return !!p && (p.source === "journey-test" || /@journey-test\.local$/i.test(String(p.contact_email || "")));
+  return !!p && (p.source === "journey-test" || isDemoAddress(p.contact_email));
 }
 
 async function adminNotifyRecipients() {
@@ -198,7 +204,7 @@ async function adminNotifyRecipients() {
     const override = secretValue("ADMIN_NOTIFY_EMAIL");
     const list = override ? String(override).split(/[,;]/).map((s) => s.trim()) : (getAdminRecipients() || []).map((u) => u.email);
     // Never notify a demo/test address (e.g. the local demo-admin@journey-test.local).
-    return [...new Set(list.filter((e) => e && e.includes("@") && !/@journey-test\.local$/i.test(e)))];
+    return [...new Set(list.filter((e) => e && e.includes("@") && !isDemoAddress(e)))];
   } catch { return []; }
 }
 
@@ -628,7 +634,11 @@ export async function emailHiringForStatus(app, status) {
 export async function sendOfficeEmail({ subject, heading, intro = "", lines = [], accessId, ctaUrl: ctaPath = null, ctaLabel = null, footNote = null } = {}) {
   try {
     const { getUserEmailsByRoles } = await import("./db.js");
-    const recips = getUserEmailsByRoles(["admin", "manager"]).filter((u) => u.email && u.email.includes("@"));
+    // Every other list in this module drops demo addresses; this one read the users table raw, so a
+    // seeded demo-admin@journey-test.local received every office send — and on a configured host that
+    // is a hard bounce against our own sending domain on every ticket, appointment and reschedule.
+    const recips = getUserEmailsByRoles(["admin", "manager"])
+      .filter((u) => u.email && u.email.includes("@") && !isDemoAddress(u.email));
     if (!recips.length) return { ok: false, error: "no-office" };
     // `ctaUrl` is for office mail about something that is not a project — a ticket, for instance,
     // which may have no project at all. A project still gets its own link for free.

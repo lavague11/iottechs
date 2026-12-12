@@ -19,7 +19,11 @@ test("every customer email is BCC'd to the office (admin + Maya) and skips demo 
   assert.ok(email.includes("export function isDemoProject") && email.includes('p.source === "journey-test"'), "demo guard");
   assert.ok(email.includes("if (isDemoProject(c.project)) return { skipped: \"demo-project\" };"), "sendCustomerEmail skips demo/test");
   assert.ok(email.includes("bcc: await customerCopyBcc(c.email)"), "sendCustomerEmail auto-BCCs");
-  assert.ok(/@journey-test\\\.local\$\/i\.test\(e\)/.test(email) || email.includes("!/@journey-test\\.local$/i.test(e)"), "office recipients never include a demo/test address");
+  // The rule is now ONE named predicate instead of a regex each list remembered to repeat — which is
+  // how sendOfficeEmail came to be the only list without it. Both lists go through it.
+  assert.ok(email.includes("export const isDemoAddress = (e) => DEMO_ADDR.test("), "one demo-address rule");
+  assert.ok(email.includes("!isDemoAddress(e)"), "the BCC list never includes a demo/test address");
+  assert.ok(email.includes("!isDemoAddress(u.email)"), "nor does the office list");
 });
 
 test("attachment names are brand-prefixed: IOT TECHS Proposal - <Customer> - <Proposal #>.pdf", () => {
