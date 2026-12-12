@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { parseToken } from "../../lib/auth";
-import { getUserById, getTicketById, updateTicket, addTicketMessage, notifyRoles, getUserByEmail, createNotification, deleteTicket, logTicketEvent, claimTicketAttachments, voidTicketAttachment } from "../../lib/db";
+import { getUserById, getTicketById, updateTicket, addTicketMessage, notifyRoles, getUserByEmail, createNotification, deleteTicket, logTicketEvent, claimTicketAttachments, voidTicketAttachment, convertTicketToServiceCall } from "../../lib/db";
 import { can } from "../../lib/roles";
 import { ticketStatusKey, ticketStatusLabel } from "../../lib/ticket-status";
 import { emailTicketReply, emailTicketResolved } from "../../lib/ticket-emails";
@@ -122,4 +122,21 @@ export async function voidTicketAttachmentAction(ticketId, attachmentId) {
   if (r?.error) return r;
   revalidatePath(`/tickets/${ticketId}`);
   return { ok: true };
+}
+
+// Triage says it is a field fault, so the conversation becomes work (docs/ticketing.md §2). The call
+// adopts this ticket; the ticket then closes when the call does. Office roles only — a tech does the
+// work but does not decide that there is a job, and a readonly auditor decides nothing.
+export async function convertToServiceCallAction(ticketId, { category, priority, address } = {}) {
+  const actor = await getActor();
+  if (!actor || !["admin", "manager", "sales"].includes(actor.role)) return { error: "Only Admin, Manager & Sales can open a service call." };
+  const r = convertTicketToServiceCall(ticketId, {
+    category, priority, address,
+    actor_role: actor.role, actor_name: actor.name,
+  });
+  if (r?.error) return r;
+  revalidatePath(`/tickets/${ticketId}`);
+  revalidatePath("/tickets");
+  revalidatePath("/service-calls");
+  return { ok: true, svcId: r.call.svc_id };
 }

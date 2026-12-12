@@ -3,9 +3,9 @@
 Customer-facing support tickets: a number the customer can quote, a thread they can follow by email, files
 on both sides, and a Pending clock that nudges once and then closes rather than letting a request rot.
 
-Decided with the owner, 2026-12-11. Status: **phases 1–6 built** (§12) — a customer can open a ticket,
-read and answer it with files attached, the four emails are wired behind the existing dormancy, and the
-Pending clock runs.
+Decided with the owner, 2026-12-11. Status: **BUILT — all seven phases** (§12). A customer can open a
+ticket, read and answer it with files attached; the four emails are wired behind the existing dormancy;
+the Pending clock runs; and triage turns a request into a service call.
 Marked _exists_ = was already there before this document. Repo is the source of truth; the Vault copy is
 a mirror.
 
@@ -55,6 +55,34 @@ office *creates from* a ticket rather than something the customer has to pick.
 
 A service call keeps everything it has (SVC id, PIN gate, the 13-state `svc-status.js` ladder, diagnosis
 document, invoice). Nothing about it changes. The ticket is the conversation; the service call is the work.
+
+**Built (phase 7).** `lib/ticket-convert.js` is the pure half (what may be converted, what the call
+inherits, what the ticket does afterwards); `db.convertTicketToServiceCall` writes it; the control is one
+row in the ticket's Manage panel and the call shows a **Request** card back.
+
+- **The call ADOPTS the ticket.** `createServiceCall` already minted a companion ticket for every call,
+  so it gained a `ticket_id` option: a converted call reuses the conversation instead of starting a
+  second one, which would split one thread in two and leave the customer holding a link to the half
+  nobody reads. `tickets.service_call_id` is the other half of the link and is set ONLY on conversion —
+  that is what tells a converted request from a call's own companion ticket.
+- **The fault category is never guessed.** A ticket's category says what KIND of request came in; a
+  call's says WHICH fault. Deriving one from the other — or from the customer's prose — is the same
+  mistake as inferring a service from item names, so the office picks it, starting at "Something else".
+  Priority *is* the same three words on both sides, so that one carries over by itself.
+- **What the call inherits:** the requester's own name, email and phone first, falling back to the
+  project's contact — the person who wrote in is the person to call back, and a project contact may be a
+  different human in the same building. The address comes from the system, because that is where the
+  fault is. The subject is already derived from their first message (§3), so it becomes the `issue`.
+- **A request with no phone and no email is refused**, with the reason: a call's PIN is the last 4 of the
+  phone and an estimate has to reach someone. That request is a conversation, not yet a job.
+- **Shared closure runs one way.** The ticket follows the call: `completed`/`warranty` → solved
+  (`answered`), `canceled` → closed (`withdrawn`), anything else leaves it open. It only ever closes an
+  OPEN ticket — never reopens one, never relabels a closure a human chose, and never touches a companion.
+  Hooked into both places a stage moves (`setServiceCallStage` and the forward-only auto-advance), and
+  the set of stages that close a ticket is asserted equal to `SVC_CLOSED`, so there is one definition.
+- Converting is **admin, manager and sales**: a tech does the work but does not decide there is a job.
+- `close_reason` now also applies to `solved` — it is why a ticket ENDED, and solved is an ending, so a
+  shared closure can record "answered" without having to close the ticket to say so. Nothing invents one.
 
 ---
 
@@ -446,11 +474,14 @@ Each phase ends shippable, with `npm test` and `npm run build` green.
 6. **Attachments.** ✅ `ticket_attachments`, the `ticket` media kind, the customer upload grant, and the
    serve gate at `/api/ticket-file/<id>`. Images + PDF; video refused. Files ride on their message, so
    the internal-note strip covers them.
-7. **Ticket → service call.** Conversion, both-way link, category hand-over, shared closure.
+7. **Ticket → service call.** ✅ `lib/ticket-convert.js` + `db.convertTicketToServiceCall`, the
+   both-way link (`service_calls.ticket_id` ⇄ `tickets.service_call_id`), the call adopting the ticket
+   instead of minting a companion, priority carried over and the fault category picked, and shared
+   closure driven from the call's stage.
 
-Phases 1–6 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
-`tests/ticket-email.test.mjs`, `tests/ticket-attachments.test.mjs`, `tests/ticket-sweep.test.mjs` — the
-last of which drives a real
+All seven phases are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
+`tests/ticket-email.test.mjs`, `tests/ticket-attachments.test.mjs`, `tests/ticket-convert.test.mjs`,
+`tests/ticket-sweep.test.mjs` — the last of which drives a real
 (throwaway) database through ask → nudge → close → never-twice, with the mailer OFF, because a dormant
 mailer is exactly the case the no-nudge-no-close rule has to survive.
 

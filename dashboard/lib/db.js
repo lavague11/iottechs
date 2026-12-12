@@ -10,6 +10,7 @@ import { sanitizeDiagnosis, stableJson, devicesFromCameras, emptyDiagnosis, prop
 import { normalizeCategory as _normalizeExpenseCategory } from "./expense-model.js";
 import { SVC_STATUSES, SVC_STATUS_ALIAS, svcStatusLabel, svcAutoAdvance } from "./svc-status.js";
 import { TICKET_STATUS_ALIAS, TICKET_DONE_SQL, ticketStatusKey, ticketIsOpen, ticketNext, makeTicketNo } from "./ticket-status.js";
+import { convertBlocker, svcIntakeFromTicket, svcCategoryKey, svcPriority, ticketCloseForSvcStage } from "./ticket-convert.js";
 import { missingReqs, nextStageOf, AUTO_STAGES, MASTER_ORDER } from "./stage-flow.js";
 import { isStampableCompletionDate } from "./completion-date.js";
 import { toolHasData, toolFingerprint, survey2CameraCount, installAppointmentConfirmed } from "./tool-data.js";
@@ -787,6 +788,10 @@ function init() {
       ["solved_at",      "TEXT"],
       ["closed_at",      "TEXT"],
       ["close_reason",   "TEXT"],              // answered | no_response | duplicate | withdrawn
+      ["service_call_id", "INTEGER"],          // the other half of service_calls.ticket_id: set ONLY when
+                                               // the office converted THIS ticket into a call (§2), which
+                                               // is what tells a converted ticket from a call's own
+                                               // companion ticket, since every call creates one of those
     ]) if (!tkCols.includes(col)) db.exec(`ALTER TABLE tickets ADD COLUMN ${col} ${ddl}`);
     const tmCols = db.prepare("PRAGMA table_info(ticket_messages)").all().map((c) => c.name);
     // An internal note is staff-only and never emails the customer (docs/ticketing.md §7).
@@ -5030,11 +5035,15 @@ export function hasOpenReopenTicket(accessId) {
 
 export function getTicketById(id) {
   const t = db.prepare(`
-    SELECT t.*, p.customer AS project_customer, p.contact_email AS project_email
-    FROM tickets t LEFT JOIN projects p ON p.access_id = t.access_id COLLATE NOCASE
+    SELECT t.*, p.customer AS project_customer, p.contact_email AS project_email,
+           sc.svc_id AS svc_id, sc.stage AS svc_stage
+    FROM tickets t
+    LEFT JOIN projects p ON p.access_id = t.access_id COLLATE NOCASE
+    LEFT JOIN service_calls sc ON sc.id = t.service_call_id
     WHERE t.id = ?
   `).get(Number(id));
   if (!t) return null;
+  if (t.svc_stage) t.svc_stage_label = svcStatusLabel(t.svc_stage);
   // Files ride on the message they arrived with, which is deliberate: `sanitizeTicket` drops internal
   // messages, so an attachment on an internal note is stripped by the SAME rule, with no second one
   // to remember (docs/ticketing.md §7, §8).
@@ -5145,7 +5154,7 @@ export function getServiceCallEvents(svcId) {
 // Create a service call from an intake. Assigns the SVC id from the row's own autoincrement id
 // (guaranteed unique), sets the PIN to the last 4 of the contact phone (same rule as projects),
 // links a ticket, and logs the opening event.
-export function createServiceCall({ customer, contact_name, contact_email, contact_phone, address, project_access_id, issue, category, priority, call_type = null, customer_id = null, follow_up_of = null, actor_role, actor_name }) {
+export function createServiceCall({ customer, contact_name, contact_email, contact_phone, address, project_access_id, issue, category, priority, call_type = null, customer_id = null, follow_up_of = null, ticket_id = null, actor_role, actor_name }) {
   // Canonical customer: the one passed in, else the linked project's, else whoever owns this email/phone.
   const proj = project_access_id ? getJobByAccessId(project_access_id) : null;
   const custId = customer_id || proj?.customer_id || findCustomerByIdentity(contact_email, contact_phone)?.id || null;
@@ -5163,8 +5172,11 @@ export function createServiceCall({ customer, contact_name, contact_email, conta
   const svcId = makeSvcId(id);
   db.prepare("UPDATE service_calls SET svc_id = ?, stage = 'draft' WHERE id = ?").run(svcId, id);
 
-  // Companion ticket so it flows through the existing ticket surfaces too.
-  const ticketId = createTicket({
+  // The conversation. A call opened at the door (/report-issue, the office) gets a companion ticket
+  // so it flows through the ticket surfaces; a call CONVERTED from a ticket adopts that ticket
+  // instead (docs/ticketing.md §2) — minting a second one would split one conversation in two, and
+  // the customer would be holding a link to the half nobody reads.
+  const ticketId = ticket_id ? Number(ticket_id) : createTicket({
     subject: `Service call — ${issue || category || "issue"}`,
     priority: priority || "medium",
     opened_by_name: actor_name || contact_name, opened_by_role: actor_role || "customer",
@@ -5190,7 +5202,9 @@ function svcAdvance(svcId, target, { actor_role = "system", actor_name = null } 
   if (!next || next === cur.stage) return cur;
   db.prepare("UPDATE service_calls SET stage = ?, updated_at = datetime('now','localtime') WHERE svc_id = ? COLLATE NOCASE").run(next, String(svcId));
   logServiceCallEvent(svcId, { kind: "stage", detail: `${svcStatusLabel(cur.stage)} → ${svcStatusLabel(next)}`, actor_role, actor_name });
-  return getServiceCall(svcId);
+  const moved = getServiceCall(svcId);
+  try { syncTicketFromServiceCall(moved); } catch (e) { console.error("[svc] ticket close sync failed:", e?.message || e); }
+  return moved;
 }
 
 // ---- Structured diagnosis (lib/svc-model.js) ---------------------------------------------------
@@ -6162,7 +6176,11 @@ export function setServiceCallStage(svcId, stage, { actor_role, actor_name } = {
               : stage === "canceled" ? ", closed_at = datetime('now','localtime')" : "";
   db.prepare(`UPDATE service_calls SET stage = ?, updated_at = datetime('now','localtime')${extra} WHERE svc_id = ? COLLATE NOCASE`).run(stage, String(svcId));
   logServiceCallEvent(svcId, { kind: "stage", detail: `${cur.stage} → ${stage}`, actor_role, actor_name });
-  return getServiceCall(svcId);
+  // The conversation follows the work (docs/ticketing.md §2): a finished or cancelled call closes the
+  // ticket it was converted from. A companion ticket is untouched.
+  const after = getServiceCall(svcId);
+  try { syncTicketFromServiceCall(after); } catch (e) { console.error("[svc] ticket close sync failed:", e?.message || e); }
+  return after;
 }
 
 // Office links the call to the system it's about AFTER intake (anonymous callers often can't or
@@ -6319,11 +6337,14 @@ export function updateTicket(id, fields) {
       // own nudge and its own closure. Leaving `pending` cancels the clock outright.
       if (to === "pending") { put("awaiting_since", "__now__"); put("pending_round", Number(cur.pending_round || 0) + 1); }
       else if (from === "pending") put("awaiting_since", null);
-      if (to === "solved") put("solved_at", "__now__");
+      // `close_reason` is why it ENDED, and solved is an ending — a solved ticket may carry one
+      // (shared closure records "answered") without having to be closed to say so. Only ever what
+      // the caller passed: nothing here invents a reason.
+      if (to === "solved") { put("solved_at", "__now__"); put("close_reason", fields.close_reason || null); }
       if (to === "closed") { put("closed_at", "__now__"); put("close_reason", fields.close_reason || null); }
       // Reopened: the finish stamps would now be lying about the state, so they go.
       if (to === "new" || to === "open" || to === "pending") { put("solved_at", null); put("closed_at", null); put("close_reason", null); }
-    } else if (fields.close_reason !== undefined && to === "closed") put("close_reason", fields.close_reason || null);
+    } else if (fields.close_reason !== undefined && (to === "closed" || to === "solved")) put("close_reason", fields.close_reason || null);
   }
   if (!sets.length) return;
   // "__now__" is a sentinel for the column default's own clock, so every stamp on a ticket comes
@@ -6422,6 +6443,62 @@ export function logTicketEvent(ticketId, { key, kind, detail = null, actor_name 
       .run(Number(ticketId), String(key), String(kind), detail == null ? null : String(detail).slice(0, 400), actor_name || null, result);
   } catch {}
 }
+// ---- Ticket → service call (docs/ticketing.md §2) -----------------------------------------------
+// Triage decided there is a field fault. The call is created from what the ticket already knows, and
+// ADOPTS this ticket rather than minting a companion: one conversation, two records of it.
+export function convertTicketToServiceCall(ticketId, { category, priority, address = null, actor_role = null, actor_name = null } = {}) {
+  const ticket = getTicketById(ticketId);
+  const blocker = convertBlocker(ticket);
+  if (blocker) return { error: blocker };
+
+  const project = ticket.access_id ? getJobByAccessId(ticket.access_id) : null;
+  const intake = svcIntakeFromTicket(ticket, project);
+  // A call must be reachable: its PIN is the last 4 of the phone, and an estimate has to go
+  // somewhere. A ticket opened with neither is a conversation, not yet a job.
+  if (!intake.contact_phone && !intake.contact_email) return { error: "No phone or email on this request — add one first." };
+
+  const call = createServiceCall({
+    ...intake,
+    address: address || intake.address,
+    category: svcCategoryKey(category),
+    priority: svcPriority(priority || intake.priority),
+    customer_id: project?.customer_id || null,
+    ticket_id: ticket.id,
+    actor_role, actor_name,
+  });
+  if (!call) return { error: "Could not create the service call." };
+
+  db.prepare("UPDATE tickets SET service_call_id = ?, updated_at = datetime('now') WHERE id = ?").run(call.id, Number(ticket.id));
+  // Somebody has now acted on it, so a request still sitting in `new` is open.
+  if (ticketStatusKey(ticket.status) === "new") updateTicket(ticket.id, { status: "open" });
+  logTicketEvent(ticket.id, { key: `svc:${call.svc_id}`, kind: "link", detail: `converted to ${call.svc_id}`, actor_name });
+  return { ok: true, call };
+}
+
+// The ticket a call was CONVERTED from, as opposed to the companion ticket every call has. Null for
+// a call that was opened at the door.
+export function originatingTicket(call) {
+  if (!call?.ticket_id) return null;
+  const t = db.prepare("SELECT id, ticket_no, subject, status, close_reason FROM tickets WHERE id = ? AND service_call_id = ?").get(Number(call.ticket_id), Number(call.id));
+  return t ? { ...t } : null;
+}
+
+// Shared closure: the ticket follows the call. Called wherever a call's stage moves, and it only ever
+// CLOSES an open ticket — it never reopens one, never relabels a closure a human chose, and never
+// touches a ticket that is merely a companion (service_call_id is what proves the conversation
+// belongs to this call).
+export function syncTicketFromServiceCall(svcIdOrCall) {
+  const call = typeof svcIdOrCall === "string" ? getServiceCall(svcIdOrCall) : svcIdOrCall;
+  if (!call?.ticket_id) return null;
+  const want = ticketCloseForSvcStage(call.stage);
+  if (!want) return null;
+  const t = db.prepare("SELECT id, status FROM tickets WHERE id = ? AND service_call_id = ?").get(Number(call.ticket_id), Number(call.id));
+  if (!t || !ticketIsOpen(t.status)) return null;
+  updateTicket(t.id, want);
+  logTicketEvent(t.id, { key: `svc_closed:${call.svc_id}:${call.stage}`, kind: "status", detail: `${call.svc_id} ${svcStatusLabel(call.stage)} — request ${want.status}` });
+  return { ticketId: t.id, ...want };
+}
+
 // ---- Ticket attachments (docs/ticketing.md §8) --------------------------------------------------
 export function addTicketAttachment({ ticket_id, media_id, filename, mime, bytes, uploaded_by_id, uploaded_by_name, uploaded_by_role }) {
   const r = db.prepare(`INSERT INTO ticket_attachments (ticket_id, media_id, filename, mime, bytes, uploaded_by_id, uploaded_by_name, uploaded_by_role)

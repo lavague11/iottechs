@@ -8,7 +8,8 @@ import ConfirmDialog from "../../components/confirm-dialog";
 import { can } from "../../../lib/roles";
 import { TICKET_STATUSES, ticketStatusKey, ticketStatusLabel, ticketIsOpen, ticketOwes, ticketDaysSince, ticketCloseReasonLabel } from "../../../lib/ticket-status";
 import { TICKET_CATEGORIES, ticketCategoryKey } from "../../../lib/ticket-intake";
-import { postMessageAction, updateTicketAction, deleteTicketAction, voidTicketAttachmentAction } from "../actions";
+import { postMessageAction, updateTicketAction, deleteTicketAction, voidTicketAttachmentAction, convertToServiceCallAction } from "../actions";
+import { SVC_CATEGORIES, DEFAULT_SVC_CATEGORY, canConvert, convertBlocker } from "../../../lib/ticket-convert";
 import { AttachButton, PendingFiles, MessageFiles, useTicketUpload, TICKET_ATTACH_CSS } from "../../components/ticket-attach";
 
 const PRIORITIES = [["urgent", "Urgent"], ["medium", "Medium"], ["low", "Low"]];
@@ -49,6 +50,10 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
   const canDelete = ["admin", "manager"].includes(user.role);
   const canNote = can(user.role, "ticket.internal.write");
   const canRemoveFile = ["admin", "manager"].includes(user.role);
+  // Triage decides there is a job; a tech does the work (docs/ticketing.md §2).
+  const canConvertIt = ["admin", "manager", "sales"].includes(user.role);
+  const [svcOpen, setSvcOpen] = useState(false);
+  const [svcCat, setSvcCat] = useState(DEFAULT_SVC_CATEGORY);
   const up = useTicketUpload({ ticketId: ticket.id });
 
   // `new` is the intake state — nobody sets it by hand, so it only appears while it is the truth.
@@ -74,6 +79,14 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
       const res = await postMessageAction(ticket.id, msg, { internal: mode === "note", ask: mode === "ask", attachments: up.ids });
       if (res.error) setErr(res.error);
       else { setMsg(""); setMode("reply"); up.reset(); router.refresh(); }
+    });
+  }
+  function openServiceCall() {
+    setErr("");
+    startTx(async () => {
+      const res = await convertToServiceCallAction(ticket.id, { category: svcCat, priority: ticket.priority });
+      if (res.error) { setErr(res.error); setSvcOpen(false); }
+      else router.push(`/service-calls/${res.svcId}`);
     });
   }
   function removeFile(id) {
@@ -217,6 +230,36 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
                 </div>
               </div>
 
+              {/* The work. Rendered only when there is something true to say: the call once there is
+                  one, the way to open one when it can be opened, and nothing at all otherwise. */}
+              {ticket.service_call_id && ticket.svc_id ? (
+                <div className="tk-f" style={{ borderTop: "1px solid var(--line)", paddingTop: 14, marginTop: 4 }}>
+                  <span>Service call</span>
+                  <Link href={`/service-calls/${ticket.svc_id}`} className="tk-svc">
+                    <b>{ticket.svc_id}</b><span>{ticket.svc_stage_label || ""}</span>
+                  </Link>
+                </div>
+              ) : canConvertIt && canConvert(ticket) ? (
+                <div className="tk-f" style={{ borderTop: "1px solid var(--line)", paddingTop: 14, marginTop: 4 }}>
+                  <span>Service call</span>
+                  {svcOpen ? (
+                    <>
+                      <select className="usel" value={svcCat} onChange={(e) => setSvcCat(e.target.value)} disabled={pending}>
+                        {SVC_CATEGORIES.map((c) => <option key={c.key} value={c.key}>{c.label}</option>)}
+                      </select>
+                      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                        <button className="btn btn-sm btn-ghost" style={{ flex: 1, justifyContent: "center" }} onClick={() => setSvcOpen(false)} disabled={pending}>Cancel</button>
+                        <button className="btn btn-sm btn-gold" style={{ flex: 1, justifyContent: "center" }} onClick={openServiceCall} disabled={pending}>Create</button>
+                      </div>
+                    </>
+                  ) : (
+                    <button className="btn btn-sm btn-ghost" style={{ width: "100%", justifyContent: "center" }} onClick={() => setSvcOpen(true)} disabled={pending}>+ Service call</button>
+                  )}
+                </div>
+              ) : canConvertIt && ticket.service_call_id ? null : canConvertIt ? (
+                <div className="tk-svc-no">{convertBlocker(ticket)}</div>
+              ) : null}
+
               {canManage && (
                 <button className={`btn btn-sm ${done ? "btn-gold" : "btn-ghost"}`} style={{ width: "100%", justifyContent: "center", marginTop: 6 }}
                   onClick={() => (done ? onStatus("open") : setConfirmSolve(true))} disabled={pending}>
@@ -263,6 +306,10 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
         .apx .tk-modes{display:flex;gap:5px}
         .apx .tk-modes button{font-size:.76rem;font-weight:600;border:1px solid var(--line);background:#fff;border-radius:7px;padding:4px 11px;cursor:pointer;color:var(--muted)}
         .apx .tk-modes button.on{border-color:var(--gold);background:#faf4e8;color:var(--gold-deep)}
+        .apx .tk-svc{display:flex;align-items:center;justify-content:space-between;gap:8px;text-decoration:none;color:inherit;border:1px solid var(--line);border-radius:9px;padding:9px 12px;font-size:.84rem}
+        .apx .tk-svc:hover{border-color:var(--gold)}
+        .apx .tk-svc span{color:var(--muted);font-size:.78rem}
+        .apx .tk-svc-no{border-top:1px solid var(--line);padding-top:14px;margin-top:4px;font-size:.76rem;color:var(--muted)}
         ${TICKET_ATTACH_CSS}
         .apx .tk-manage{padding:16px 18px;display:flex;flex-direction:column;gap:13px}
         .apx .tk-f{display:flex;flex-direction:column;gap:5px;font-size:.8rem;font-weight:600;color:var(--ink)}

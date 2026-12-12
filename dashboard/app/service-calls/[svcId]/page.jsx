@@ -1,5 +1,5 @@
 import { redirect, notFound } from "next/navigation";
-import { resolveServiceCallRef, getServiceCallEvents, getDiagnostics, getStaffUsers, getSvcInvoice, getSvcPayments, ensureSvcProject, getAllJobs, getSvcDiagnosis, getSvcDevices, getSvcSurveyMap, getJobByAccessId } from "../../../lib/db";
+import { resolveServiceCallRef, getServiceCallEvents, getDiagnostics, getStaffUsers, getSvcInvoice, getSvcPayments, ensureSvcProject, getAllJobs, getSvcDiagnosis, getSvcDevices, getSvcSurveyMap, getJobByAccessId, originatingTicket } from "../../../lib/db";
 import { getSessionUser, getNotifSummary } from "../../../lib/session";
 import { SVC_RATES } from "../../../lib/spec";
 import { warrantyStatus } from "../../../lib/svc-model";
@@ -42,6 +42,10 @@ export default async function ServiceCallDetailPage({ params, searchParams }) {
   const surveyMap = getSvcSurveyMap(call);
   const linked    = call.project_access_id ? getJobByAccessId(call.project_access_id) : null;
   const warranty  = warrantyStatus(linked);
+  // The conversation this call came OUT of, when it was converted from a customer's request
+  // (docs/ticketing.md §2). Null for a call opened at the door — every call has a companion ticket,
+  // and a link to one of those would be a link to itself.
+  const fromTicket = originatingTicket(call);
   // node:sqlite rows are null-prototype objects; plain-clone before crossing to the client component.
   const plain = (r) => (r ? { ...r } : r);
 
@@ -66,6 +70,7 @@ export default async function ServiceCallDetailPage({ params, searchParams }) {
       invoice={plain(invoice)}
       payments={payments.map(plain)}
       autoRun={sp.run === "1"}
+      fromTicket={plain(fromTicket)}
       rates={canManage ? SVC_RATES : []}
       linkable={linkable.map(plain)}
       diagnosis={diagnosis?.doc ? JSON.parse(JSON.stringify(diagnosis.doc)) : null}

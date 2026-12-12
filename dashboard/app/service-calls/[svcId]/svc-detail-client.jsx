@@ -37,7 +37,7 @@ const EvIcon = ({ kind }) => (
 function fmt(t) { return t ? String(t).replace("T", " ").slice(0, 16) : "—"; }
 function initials(name) { return (name || "?").trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase(); }
 
-export default function SvcDetailClient({ user, alerts, call, events = [], diagnostics = [], techs = [], invoice = null, payments = [], rates = [], linkable = [], diagnosis = null, diagnosisSavedAt = null, devices = [], warranty = null, surveyMap = null, autoRun = false }) {
+export default function SvcDetailClient({ user, alerts, call, events = [], diagnostics = [], techs = [], invoice = null, payments = [], rates = [], linkable = [], diagnosis = null, diagnosisSavedAt = null, devices = [], warranty = null, surveyMap = null, autoRun = false, fromTicket = null }) {
   const router = useRouter();
   const [pending, startTx] = useTransition();
   const [note, setNote] = useState("");
@@ -361,6 +361,18 @@ export default function SvcDetailClient({ user, alerts, call, events = [], diagn
           </div>
         )}
 
+        {/* Where this came from. Only when it was CONVERTED from a customer's request — a companion
+            ticket is this call's own shadow and linking to it would be a link to itself. */}
+        {fromTicket && (
+          <div className="panel svc-card">
+            <div className="svc-card-h">Request</div>
+            <Link href={`/tickets/${fromTicket.id}`} className="svc-from-tkt">
+              <b>{fromTicket.ticket_no}</b>
+              <span>{fromTicket.subject}</span>
+            </Link>
+          </div>
+        )}
+
         {/* Timeline — the append-only log */}
         <div className="panel svc-card">
           <div className="svc-card-h">Timeline</div>
@@ -494,6 +506,9 @@ const CSS = `
 @media(max-width:820px){.apx .svc-grid{grid-template-columns:1fr}}
 .apx .svc-card{padding:16px 18px}
 .apx .svc-card-h{font-family:'Bricolage Grotesque',sans-serif;font-weight:800;font-size:1rem;margin-bottom:12px;display:flex;align-items:center;gap:8px}
+.apx .svc-from-tkt{display:flex;align-items:baseline;gap:10px;text-decoration:none;color:inherit;border:1px solid var(--line);border-radius:10px;padding:10px 13px}
+.apx .svc-from-tkt:hover{border-color:var(--gold)}
+.apx .svc-from-tkt span{color:var(--muted);font-size:.84rem}
 .apx .svc-card-toggle{width:100%;background:none;border:none;cursor:pointer;padding:0;color:var(--ink);text-align:left;font-size:1rem}
 .apx .svc-card-toggle:hover svg{color:var(--gold-deep,#b08f4f)}
 .apx .svc-count{font-size:.72rem;font-weight:800;color:var(--gold-deep,#b08f4f);background:#f8f0e0;border-radius:20px;padding:1px 8px}
