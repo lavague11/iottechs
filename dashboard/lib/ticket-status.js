@@ -113,6 +113,9 @@ export function customerTicketView(ticket) {
       author: m.author_role === "customer" ? (safe.requester_name || m.author_name || "You") : (m.author_name || "IOT TECHS"),
       body: m.body,
       at: m.created_at,
+      // Whitelisted like everything else here: an id, a name and a type. Never the media id, which
+      // is what the public /api/media route would serve by link alone (docs/ticketing.md §8).
+      files: (m.files || []).map((f) => ({ id: f.id, name: f.filename || "Attachment", mime: f.mime, bytes: f.bytes })),
     })),
   };
 }

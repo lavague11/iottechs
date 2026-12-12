@@ -99,7 +99,9 @@ test("both customer surfaces render the SAME whitelist, and ownership is the sam
   assert.match(mineAct, /getTicketsForCustomer\(\{ userId: user\.id, email: user\.email, phone: user\.phone \}\)\.some/,
     "a customer's own ticket is decided by the same resolver the list uses");
   assert.match(minePg, /redirect\("\/my-tickets"\)/, "someone else's ticket is not found, not forbidden");
-  assert.match(thread, /token \? await replyWithGrantAction\(token, msg\) : await replyAsCustomerAction\(ticketId, msg\)/,
+  // Phase 6 added the attachment ids to both calls; the property is unchanged — one thread, and the
+  // only difference between the two ways in is which action authorizes the reply.
+  assert.match(thread, /token \? await replyWithGrantAction\(token, msg, up\.ids\) : await replyAsCustomerAction\(ticketId, msg, up\.ids\)/,
     "one thread, two authorizations");
 });
 

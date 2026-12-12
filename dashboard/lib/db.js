@@ -840,6 +840,28 @@ function init() {
   `);
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_ticket_events_claim ON ticket_events(ticket_id, key)");
   db.exec("CREATE INDEX IF NOT EXISTS idx_ticket_events_ticket ON ticket_events(ticket_id)");
+  // Files on a ticket (docs/ticketing.md §8). The BYTES live in `media`, which already does the hard
+  // part (HEIC→JPEG, the 30MB cap); this table is the ticket SCOPE `media` has no column for, plus
+  // the original filename, which `media` also does not keep. `message_id` is null until the message
+  // it arrived with is posted — an upload the author then abandoned is never rendered.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS ticket_attachments (
+      id          INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_id   INTEGER NOT NULL,
+      message_id  INTEGER,
+      media_id    TEXT NOT NULL UNIQUE,
+      filename    TEXT,
+      mime        TEXT,
+      bytes       INTEGER,
+      uploaded_by_id   INTEGER,
+      uploaded_by_name TEXT,
+      uploaded_by_role TEXT,
+      voided_at   TEXT,
+      created_at  TEXT DEFAULT (datetime('now'))
+    )
+  `);
+  db.exec("CREATE INDEX IF NOT EXISTS idx_ticket_attachments_ticket ON ticket_attachments(ticket_id)");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_ticket_attachments_msg ON ticket_attachments(message_id)");
   // ---- Service calls (TRACE) ----
   // A service call is its OWN entity, not a project. Own SVC#### id series, own stage flow, its own
   // PIN gate. Add-on cameras still become projects; this is the fault-report / diagnostic / billing
@@ -5013,7 +5035,12 @@ export function getTicketById(id) {
     WHERE t.id = ?
   `).get(Number(id));
   if (!t) return null;
-  const messages = db.prepare("SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY id ASC").all(Number(id)).map((r) => ({ ...r }));
+  // Files ride on the message they arrived with, which is deliberate: `sanitizeTicket` drops internal
+  // messages, so an attachment on an internal note is stripped by the SAME rule, with no second one
+  // to remember (docs/ticketing.md §7, §8).
+  const files = getTicketAttachments(id);
+  const messages = db.prepare("SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY id ASC").all(Number(id))
+    .map((r) => ({ ...r, files: files.filter((f) => Number(f.message_id) === Number(r.id)) }));
   return { ...decorateTicket(t), messages };
 }
 
@@ -6395,6 +6422,47 @@ export function logTicketEvent(ticketId, { key, kind, detail = null, actor_name 
       .run(Number(ticketId), String(key), String(kind), detail == null ? null : String(detail).slice(0, 400), actor_name || null, result);
   } catch {}
 }
+// ---- Ticket attachments (docs/ticketing.md §8) --------------------------------------------------
+export function addTicketAttachment({ ticket_id, media_id, filename, mime, bytes, uploaded_by_id, uploaded_by_name, uploaded_by_role }) {
+  const r = db.prepare(`INSERT INTO ticket_attachments (ticket_id, media_id, filename, mime, bytes, uploaded_by_id, uploaded_by_name, uploaded_by_role)
+     VALUES (?,?,?,?,?,?,?,?)`)
+    .run(Number(ticket_id), String(media_id), filename ? String(filename).slice(0, 200) : null, mime || null,
+         Number(bytes) || null, uploaded_by_id || null, uploaded_by_name || null, uploaded_by_role || null);
+  return Number(r.lastInsertRowid);
+}
+// Bind the uploads the author had in hand to the message they arrived with — only ones on THIS ticket
+// that are not already bound, so an id from another thread cannot be stapled onto this one.
+export function claimTicketAttachments(ticketId, messageId, ids) {
+  const list = (Array.isArray(ids) ? ids : []).map(Number).filter(Boolean);
+  if (!list.length) return 0;
+  let n = 0;
+  const st = db.prepare("UPDATE ticket_attachments SET message_id = ? WHERE id = ? AND ticket_id = ? AND message_id IS NULL AND voided_at IS NULL");
+  for (const id of list) n += st.run(Number(messageId), id, Number(ticketId)).changes;
+  return n;
+}
+// Everything bound to a posted message on this ticket, oldest first. The BYTES are never selected —
+// a thread read must not drag every file through memory.
+export function getTicketAttachments(ticketId) {
+  try {
+    return db.prepare(`SELECT id, ticket_id, message_id, media_id, filename, mime, bytes, uploaded_by_name, uploaded_by_role, created_at
+       FROM ticket_attachments WHERE ticket_id = ? AND message_id IS NOT NULL AND voided_at IS NULL ORDER BY id ASC`)
+      .all(Number(ticketId)).map((r) => ({ ...r }));
+  } catch { return []; }
+}
+export function getTicketAttachment(id) {
+  try { const r = db.prepare("SELECT * FROM ticket_attachments WHERE id = ? AND voided_at IS NULL").get(Number(id)); return r ? { ...r } : null; }
+  catch { return null; }
+}
+// Never erased: the row and its bytes are kept and simply stop being served (the project's
+// archive-not-delete rule). Admin and manager only, enforced by the caller.
+export function voidTicketAttachment(id, actor) {
+  const a = getTicketAttachment(id);
+  if (!a) return { error: "Attachment not found." };
+  db.prepare("UPDATE ticket_attachments SET voided_at = datetime('now') WHERE id = ?").run(Number(id));
+  logTicketEvent(a.ticket_id, { key: `attach_void:${id}`, kind: "attach", detail: `removed ${a.filename || a.media_id}`, actor_name: actor?.name || null });
+  return { ok: true };
+}
+
 export function getTicketEvents(ticketId) {
   try {
     return db.prepare("SELECT id, key, kind, detail, actor_name, result, created_at FROM ticket_events WHERE ticket_id = ? ORDER BY id ASC")

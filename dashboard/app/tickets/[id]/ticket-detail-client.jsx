@@ -8,7 +8,8 @@ import ConfirmDialog from "../../components/confirm-dialog";
 import { can } from "../../../lib/roles";
 import { TICKET_STATUSES, ticketStatusKey, ticketStatusLabel, ticketIsOpen, ticketOwes, ticketDaysSince, ticketCloseReasonLabel } from "../../../lib/ticket-status";
 import { TICKET_CATEGORIES, ticketCategoryKey } from "../../../lib/ticket-intake";
-import { postMessageAction, updateTicketAction, deleteTicketAction } from "../actions";
+import { postMessageAction, updateTicketAction, deleteTicketAction, voidTicketAttachmentAction } from "../actions";
+import { AttachButton, PendingFiles, MessageFiles, useTicketUpload, TICKET_ATTACH_CSS } from "../../components/ticket-attach";
 
 const PRIORITIES = [["urgent", "Urgent"], ["medium", "Medium"], ["low", "Low"]];
 const AUDIENCE   = [["admin", "Admin"], ["manager", "Manager"], ["sales", "Sales"], ["tech", "Tech"], ["customer", "Customer"]];
@@ -47,6 +48,8 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
   const canAudience = ["admin", "manager"].includes(user.role);
   const canDelete = ["admin", "manager"].includes(user.role);
   const canNote = can(user.role, "ticket.internal.write");
+  const canRemoveFile = ["admin", "manager"].includes(user.role);
+  const up = useTicketUpload({ ticketId: ticket.id });
 
   // `new` is the intake state — nobody sets it by hand, so it only appears while it is the truth.
   const statusOptions = TICKET_STATUSES.filter((s) => s.key !== "new" || status === "new");
@@ -64,12 +67,21 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
 
   function send(e) {
     e.preventDefault();
-    if (!msg.trim()) return;
+    // A photo on its own is a reply; a note with only a file attached is a note.
+    if (!msg.trim() && !up.ids.length) return;
     setErr("");
     startTx(async () => {
-      const res = await postMessageAction(ticket.id, msg, { internal: mode === "note", ask: mode === "ask" });
+      const res = await postMessageAction(ticket.id, msg, { internal: mode === "note", ask: mode === "ask", attachments: up.ids });
       if (res.error) setErr(res.error);
-      else { setMsg(""); setMode("reply"); router.refresh(); }
+      else { setMsg(""); setMode("reply"); up.reset(); router.refresh(); }
+    });
+  }
+  function removeFile(id) {
+    setErr("");
+    startTx(async () => {
+      const res = await voidTicketAttachmentAction(ticket.id, id);
+      if (res.error) setErr(res.error);
+      else router.refresh();
     });
   }
   function saveField(fields, label) {
@@ -130,6 +142,8 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
                     <div className="tk-bubble">
                       <div className="tk-meta"><b>{m.author_name || "—"}</b> <span className="tk-role">{m.author_role}</span> · {fmt(m.created_at)}{m.internal ? <span className="tk-tag">Note</span> : null}</div>
                       <div className="tk-body">{m.body}</div>
+                      {/* Removing an attachment is admin/manager only, and voids rather than erases. */}
+                      <MessageFiles files={m.files} onVoid={canRemoveFile ? removeFile : null} />
                     </div>
                   </div>
                 );
@@ -146,10 +160,14 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
               <div className="tk-row">
                 <textarea className="apx-input" rows={2} value={msg} onChange={(e) => setMsg(e.target.value)}
                   placeholder={mode === "note" ? "Staff only" : mode === "ask" ? "What do you need from them?" : done ? "Reopen to reply, or just add a note…" : "Write a reply…"} />
-                <button className="btn btn-gold" type="submit" disabled={pending || !msg.trim()}>{pending ? "Sending…" : "Send"}</button>
+                <AttachButton onPick={up.add} disabled={pending || up.busy} />
+                <button className="btn btn-gold" type="submit" disabled={pending || up.busy || (!msg.trim() && !up.ids.length)}>
+                  {pending ? "Sending…" : up.busy ? "Uploading…" : "Send"}
+                </button>
               </div>
+              <PendingFiles up={up} />
             </form>
-            {err && <div style={{ padding: "0 18px 14px", color: "var(--red)", fontSize: ".85rem" }}>{err}</div>}
+            {(err || up.err) && <div style={{ padding: "0 18px 14px", color: "var(--red)", fontSize: ".85rem" }}>{err || up.err}</div>}
           </div>
 
           {/* Management sidebar */}
@@ -245,6 +263,7 @@ export default function TicketDetailClient({ user, alerts, ticket, staff }) {
         .apx .tk-modes{display:flex;gap:5px}
         .apx .tk-modes button{font-size:.76rem;font-weight:600;border:1px solid var(--line);background:#fff;border-radius:7px;padding:4px 11px;cursor:pointer;color:var(--muted)}
         .apx .tk-modes button.on{border-color:var(--gold);background:#faf4e8;color:var(--gold-deep)}
+        ${TICKET_ATTACH_CSS}
         .apx .tk-manage{padding:16px 18px;display:flex;flex-direction:column;gap:13px}
         .apx .tk-f{display:flex;flex-direction:column;gap:5px;font-size:.8rem;font-weight:600;color:var(--ink)}
         .apx .tk-f .usel{width:100%}

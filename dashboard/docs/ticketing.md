@@ -3,8 +3,9 @@
 Customer-facing support tickets: a number the customer can quote, a thread they can follow by email, files
 on both sides, and a Pending clock that nudges once and then closes rather than letting a request rot.
 
-Decided with the owner, 2026-12-11. Status: **phases 1–5 built** (§12) — a customer can open a ticket,
-read and answer it, the four emails are wired behind the existing dormancy, and the Pending clock runs.
+Decided with the owner, 2026-12-11. Status: **phases 1–6 built** (§12) — a customer can open a ticket,
+read and answer it with files attached, the four emails are wired behind the existing dormancy, and the
+Pending clock runs.
 Marked _exists_ = was already there before this document. Repo is the source of truth; the Vault copy is
 a mirror.
 
@@ -300,11 +301,39 @@ Plan:
   so an attachment belongs to the message it arrived with and the thread reads in order.
 - `/api/media` gains a `ticket` kind: permitted for staff, for a signed-in customer **on their own
   ticket**, and for a public requester holding that ticket's access grant (§9) — nobody else.
-- Images keep the HEIC/resize path. Documents (PDF) are stored as-is. **Decide before building:** whether
-  video is allowed at all — a 30MB cap makes it mostly useless, and storing video as a BLOB in SQLite is a
-  bad idea at any size. Recommendation: images + PDF only at launch; if video is needed it goes to object
-  storage, not `media`.
+- Images keep the HEIC/resize path. Documents (PDF) are stored as-is. **Decided: images + PDF only.** A
+  30MB cap makes video mostly useless and video as a SQLite BLOB is a bad idea at any size; a refused
+  video says *"videos aren't supported — send a photo, or call us"*, because a refusal should carry the
+  way forward. If video is ever wanted it goes to object storage, not `media`.
 - Every attachment is served through a gate like `/api/proposal-doc`'s: no raw media id is a bearer token.
+
+**Built (phase 6.)**
+
+- `ticket_attachments` is the ticket SCOPE `media` has no column for, plus the original filename, which
+  `media` does not keep either. The bytes stay in `media` (`kind: "ticket"`, no project).
+- **Files ride on the message they arrived with.** `getTicketById` hangs them off each message, so
+  `sanitizeTicket` — which drops internal messages — strips an attachment on an internal note by the
+  SAME rule, with no second one to remember. `customerTicketView` whitelists them down to
+  `{ id, name, mime, bytes }`: the media id never reaches a browser.
+- `/api/media` gained a `ticket` kind with its own branch that RETURNS, so none of the project scoping
+  applies to it. Three principals and nobody else: staff with `ticket.reply`, a signed-in customer on
+  their own ticket, and a requester holding that ticket's grant. The form is read BEFORE the principal,
+  because the requester has no session at all — their credential is in the form.
+- **A grant names its own ticket.** The form's ticket id is ignored when a token is present. Found by
+  live testing: the customer view is a whitelist with no numeric id in it, so a requester reading
+  through a link had no id to send and every upload was refused. Deciding it from the token is also one
+  less thing to distrust.
+- `GET /api/ticket-file/<attachmentId>` is the gate — the same three principals, re-checked on every
+  request, `private, no-store`, `nosniff`, and **404 rather than 403**, because a refusal confirms the
+  file exists. The requester's grant rides in `?t=`, the same exposure as the page it is rendered on.
+- Uploads happen as the file is chosen and are BOUND to the message when it posts
+  (`claimTicketAttachments`) — only unbound uploads on that same ticket move, so an id from another
+  thread cannot be stapled on. An upload the author then abandons is never bound and never renders.
+- Removing one **voids** it: the row and the bytes stay, the gate stops serving, and the removal lands
+  in the ticket's history. Admin and manager only.
+- One attach control and one file list for both threads (`app/components/ticket-attach.jsx`), with the
+  rules in `lib/ticket-files.js` so the picker cannot offer what the server would refuse. The control is
+  an icon-only paperclip, and **a photo with no words is a reply** — on both sides.
 
 ---
 
@@ -414,11 +443,14 @@ Each phase ends shippable, with `npm test` and `npm run build` green.
 5. **The Pending clock.** ✅ `lib/ticket-sweep.js` (pure `ticketClockDue` + `sweepTickets`), the boot
    scheduler, `/api/cron/tickets`, nudge + auto-close, the "no nudge, no close" guard, and the overdue
    marker on the queue. `solved → closed` is NOT in it — still an open question (§13).
-6. **Attachments.** `ticket_attachments`, the `ticket` media kind, the customer upload grant, the serve gate.
+6. **Attachments.** ✅ `ticket_attachments`, the `ticket` media kind, the customer upload grant, and the
+   serve gate at `/api/ticket-file/<id>`. Images + PDF; video refused. Files ride on their message, so
+   the internal-note strip covers them.
 7. **Ticket → service call.** Conversion, both-way link, category hand-over, shared closure.
 
-Phases 1–5 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
-`tests/ticket-email.test.mjs`, `tests/ticket-sweep.test.mjs` — the last of which drives a real
+Phases 1–6 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
+`tests/ticket-email.test.mjs`, `tests/ticket-attachments.test.mjs`, `tests/ticket-sweep.test.mjs` — the
+last of which drives a real
 (throwaway) database through ask → nudge → close → never-twice, with the mailer OFF, because a dormant
 mailer is exactly the case the no-nudge-no-close rule has to survive.
 
@@ -453,7 +485,8 @@ filter still applies on top, within staff.
 
 ## 13. Open — needs an answer before the phase that touches it
 
-- **Video attachments** (§8). Recommendation: no at launch.
+- ~~**Video attachments** (§8)~~ — decided in phase 6: no. Images and PDF only; a refused video is told
+  to send a photo or call. Object storage, not `media`, if it is ever wanted.
 - ~~**Public-form rate limit** (§9)~~ — answered in phase 3: 5 per 10 minutes, per IP and per email, the
   numbers `/api/service-call` already uses.
 - **`solved → closed` at 7 days** (§4) — right, or should solved tickets just stay solved? **Phase 5

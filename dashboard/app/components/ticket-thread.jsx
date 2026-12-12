@@ -6,6 +6,7 @@ import { Wordmark } from "./brand";
 import { PUBLIC_FORM_CSS } from "./public-form-css";
 import { replyWithGrantAction } from "../t/[token]/actions";
 import { replyAsCustomerAction } from "../my-tickets/actions";
+import { AttachButton, PendingFiles, MessageFiles, useTicketUpload, TICKET_ATTACH_CSS } from "./ticket-attach";
 
 function fmt(ts) {
   if (!ts) return "";
@@ -21,15 +22,18 @@ export default function TicketThread({ token = null, ticketId = null, ticket, er
   const [pending, startTx] = useTransition();
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
+  // The ticket's own id, not the token: an upload is authorized server-side from the grant anyway.
+  const up = useTicketUpload({ ticketId: ticketId || ticket?.id, token });
 
   function send(e) {
     e.preventDefault();
-    if (!msg.trim()) return;
+    // A photo with no words is a perfectly good reply — "here is what it looks like".
+    if (!msg.trim() && !up.ids.length) return;
     setErr("");
     startTx(async () => {
-      const res = token ? await replyWithGrantAction(token, msg) : await replyAsCustomerAction(ticketId, msg);
+      const res = token ? await replyWithGrantAction(token, msg, up.ids) : await replyAsCustomerAction(ticketId, msg, up.ids);
       if (res.error) setErr(res.error);
-      else { setMsg(""); router.refresh(); }
+      else { setMsg(""); up.reset(); router.refresh(); }
     });
   }
 
@@ -73,6 +77,7 @@ export default function TicketThread({ token = null, ticketId = null, ticket, er
               <div key={m.id} className={`tg-msg${m.mine ? " mine" : ""}`}>
                 <div className="tg-meta">{m.author} · {fmt(m.at)}</div>
                 <div className="tg-body">{m.body}</div>
+                <MessageFiles files={m.files} token={token} />
               </div>
             ))}
           </div>
@@ -81,8 +86,14 @@ export default function TicketThread({ token = null, ticketId = null, ticket, er
             <label className="ri-label" htmlFor="tg-reply">Reply</label>
             <textarea id="tg-reply" className="ri-input" rows={4} value={msg} onChange={(e) => setMsg(e.target.value)}
               placeholder={ticket.owes === "customer" ? "Answer here and we'll pick it straight back up." : "Add anything else we should know."} />
-            {err && <div className="ri-err">{err}</div>}
-            <button className="ri-btn ri-btn-gold ri-submit" type="submit" disabled={pending || !msg.trim()}>{pending ? "Sending…" : "Send"}</button>
+            <PendingFiles up={up} />
+            {(err || up.err) && <div className="ri-err">{err || up.err}</div>}
+            <div className="tg-send">
+              <AttachButton onPick={up.add} disabled={pending || up.busy} />
+              <button className="ri-btn ri-btn-gold ri-submit" type="submit" disabled={pending || up.busy || (!msg.trim() && !up.ids.length)}>
+                {pending ? "Sending…" : up.busy ? "Uploading…" : "Send"}
+              </button>
+            </div>
           </form>
         </div>
       </main>
@@ -94,6 +105,9 @@ export default function TicketThread({ token = null, ticketId = null, ticket, er
         .ri-root .tg-msg.mine{align-self:flex-end;background:#fdfaf2;border-color:rgba(201,169,110,.45)}
         .ri-root .tg-meta{font-size:.74rem;color:var(--muted);margin-bottom:3px}
         .ri-root .tg-body{font-size:.94rem;line-height:1.5;white-space:pre-wrap}
+        .ri-root .tg-send{display:flex;align-items:center;gap:9px;margin-top:12px}
+        .ri-root .tg-send .ri-submit{margin-top:0;flex:1}
+        ${TICKET_ATTACH_CSS}
       `}</style>
     </div>
   );

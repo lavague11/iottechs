@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { parseToken } from "../../lib/auth";
-import { getUserById, getTicketById, updateTicket, addTicketMessage, notifyRoles, getUserByEmail, createNotification, deleteTicket, logTicketEvent } from "../../lib/db";
+import { getUserById, getTicketById, updateTicket, addTicketMessage, notifyRoles, getUserByEmail, createNotification, deleteTicket, logTicketEvent, claimTicketAttachments, voidTicketAttachment } from "../../lib/db";
 import { can } from "../../lib/roles";
 import { ticketStatusKey, ticketStatusLabel } from "../../lib/ticket-status";
 import { emailTicketReply, emailTicketResolved } from "../../lib/ticket-emails";
@@ -37,7 +37,7 @@ function notifyParticipants(ticket, actor, title, body, { staffOnly = false } = 
 // capability — never silently downgraded to a public reply, because a note the author believed was
 // private arriving in the customer's thread is the exact harm the flag exists to prevent.
 // `ask` marks a public staff reply as a request for information: the ladder moves to Pending.
-export async function postMessageAction(ticketId, body, { internal = false, ask = false } = {}) {
+export async function postMessageAction(ticketId, body, { internal = false, ask = false, attachments = [] } = {}) {
   const actor = await getActor();
   if (!actor) return { error: "Unauthorized." };
   // STAFF composer. Being signed in was never enough: without this, any customer account could post
@@ -51,6 +51,9 @@ export async function postMessageAction(ticketId, body, { internal = false, ask 
   if (!ticket) return { error: "Ticket not found." };
 
   const messageId = addTicketMessage(ticketId, { author_id: actor.id, author_name: actor.name, author_role: actor.role, body, internal, ask: ask && !internal });
+  // Bind whatever the author had uploaded to the message it arrived with. Only unbound uploads on
+  // THIS ticket move, so an id from another thread cannot be stapled on (docs/ticketing.md §8).
+  claimTicketAttachments(ticketId, messageId, attachments);
 
   // Send 3 (docs/ticketing.md §6) — only ever for a PUBLIC reply. The ticket is re-read because
   // the ladder has just moved underneath it: an Ask leaves it pending, and that is what decides
@@ -107,5 +110,16 @@ export async function deleteTicketAction(ticketId) {
   if (r?.error) return r;
   revalidatePath("/tickets");
   revalidatePath("/archives");
+  return { ok: true };
+}
+
+// Remove an attachment: voided, never erased (the project's archive-not-delete rule) — the row and
+// its bytes stay, the gate simply stops serving them. Admin and manager only, like a ticket delete.
+export async function voidTicketAttachmentAction(ticketId, attachmentId) {
+  const actor = await getActor();
+  if (!actor || !["admin", "manager"].includes(actor.role)) return { error: "Only Admin & Manager can remove an attachment." };
+  const r = voidTicketAttachment(attachmentId, { id: actor.id, name: actor.name });
+  if (r?.error) return r;
+  revalidatePath(`/tickets/${ticketId}`);
   return { ok: true };
 }

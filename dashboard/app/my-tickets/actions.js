@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { parseToken } from "../../lib/auth";
-import { getUserById, getTicketById, getTicketsForCustomer, addTicketMessage, notifyRoles } from "../../lib/db";
+import { getUserById, getTicketById, getTicketsForCustomer, addTicketMessage, notifyRoles, claimTicketAttachments } from "../../lib/db";
 import { MESSAGE_MAX } from "../../lib/ticket-intake";
 
 // Ownership for a signed-in customer: the ticket has to be one of THEIR tickets, decided by the
@@ -25,18 +25,19 @@ export async function ownedTicket(ticketId) {
 
 // A customer's reply from their own signed-in thread. Always public, always from the customer —
 // this page has no path to an internal note or a status change.
-export async function replyAsCustomerAction(ticketId, body) {
+export async function replyAsCustomerAction(ticketId, body, attachments = []) {
   const text = String(body || "").trim();
   if (!text) return { error: "Write a message first." };
   const o = await ownedTicket(ticketId);
   if (o.error) return { error: o.error };
 
-  addTicketMessage(o.ticket.id, {
+  const messageId = addTicketMessage(o.ticket.id, {
     author_id: o.user.id,
     author_name: o.user.name || o.ticket.requester_name || "Customer",
     author_role: "customer",
     body: text.slice(0, MESSAGE_MAX),
   });
+  claimTicketAttachments(o.ticket.id, messageId, attachments);
   notifyRoles(["admin", "manager"], {
     type: "ticket", title: `Reply on ${o.ticket.ticket_no}`,
     body: `${o.user.name || "Customer"}: ${text.slice(0, 80)}`,
