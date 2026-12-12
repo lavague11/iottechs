@@ -4,7 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AdminShell from "../components/admin-shell";
-import { ticketStatusLabel, ticketIsOpen, ticketStatusKey, ticketDaysSince } from "../../lib/ticket-status";
+import { ticketStatusLabel, ticketIsOpen, ticketStatusKey, ticketDaysSince, TICKET_CLOCK } from "../../lib/ticket-status";
 
 function relTime(ts) {
   if (!ts) return "";
@@ -87,7 +87,9 @@ export default function TicketsClient({ user, alerts, tickets }) {
                       <td><span className={`tbadge ${t.priority}`} style={{ marginLeft: 0 }}>{t.priority[0].toUpperCase() + t.priority.slice(1)}</span></td>
                       <td>
                         <span className={`chip ${done ? "done" : key === "pending" ? "active" : ""}`}>{ticketStatusLabel(t.status)}</span>
-                        {waiting > 0 && <span className="tk-wait">{waiting}d</span>}
+                        {/* Past the auto-close threshold and still pending means the clock could not
+                            act — the nudge never sent — so it is a person's job now (§5). */}
+                        {waiting > 0 && <span className={`tk-wait${waiting >= TICKET_CLOCK.autoclose ? " over" : ""}`}>{waiting}d</span>}
                       </td>
                       <td style={{ color: "var(--muted)", fontSize: ".82rem" }}>{relTime(t.updated_at)}</td>
                     </tr>
@@ -104,6 +106,7 @@ export default function TicketsClient({ user, alerts, tickets }) {
         .apx .tk-no{font-variant-numeric:tabular-nums;letter-spacing:.02em}
         .apx .tk-mc{display:inline-flex;align-items:center;gap:4px}
         .apx .tk-wait{margin-left:6px;font-size:.72rem;color:var(--muted);font-variant-numeric:tabular-nums}
+        .apx .tk-wait.over{color:#b4231f;font-weight:700}
       `}</style>
     </AdminShell>
   );

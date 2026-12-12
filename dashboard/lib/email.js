@@ -11,9 +11,9 @@
 //   EMAIL_FROM       "IOT TECHS <notify@yourdomain.com>" (default uses Resend's shared sender).
 //   APP_URL          absolute base for links in emails, e.g. https://yourdomain.com
 
-import { secretValue } from "./db";
-import { makeApptToken } from "./auth";
-import { reminderCopy, techRow } from "./appt-reminder-model";
+import { secretValue } from "./db.js";
+import { makeApptToken } from "./auth.js";
+import { reminderCopy, techRow } from "./appt-reminder-model.js";
 import { SUPPORT_PHONE, SUPPORT_TEL } from "./nap.js";
 import { addendumTotals, fmtPlanDate } from "./proposal.js";
 

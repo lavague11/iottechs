@@ -6282,6 +6282,11 @@ export function updateTicket(id, fields) {
   if (fields.status !== undefined) {
     const from = ticketStatusKey(cur.status), to = ticketStatusKey(fields.status);
     put("status", to);
+    // Asking again while already pending re-stamps the clock but does NOT open a new round: giving
+    // the customer more information gives them fresh time (docs/ticketing.md §5), while the round is
+    // what a nudge and a closure are claimed against, so it belongs to the ENTRY, not to every ask.
+    // Without this, a ticket we added to on day 4 would still close on day 5.
+    if (to === "pending" && from === "pending") put("awaiting_since", "__now__");
     if (to !== from) {
       // Entering `pending` starts a round of its own, so a second request for information gets its
       // own nudge and its own closure. Leaving `pending` cancels the clock outright.
@@ -6358,8 +6363,25 @@ export function claimTicketEvent(ticketId, key, { kind = "email", detail = null,
 export function releaseTicketEvent(ticketId, key) {
   try { db.prepare("DELETE FROM ticket_events WHERE ticket_id = ? AND key = ?").run(Number(ticketId), String(key)); } catch {}
 }
-export function noteTicketEvent(ticketId, key, result) {
-  try { db.prepare("UPDATE ticket_events SET result = ? WHERE ticket_id = ? AND key = ?").run(String(result || "").slice(0, 120), Number(ticketId), String(key)); } catch {}
+export function noteTicketEvent(ticketId, key, result, detail = undefined) {
+  try {
+    if (detail === undefined) db.prepare("UPDATE ticket_events SET result = ? WHERE ticket_id = ? AND key = ?").run(String(result || "").slice(0, 120), Number(ticketId), String(key));
+    else db.prepare("UPDATE ticket_events SET result = ?, detail = ? WHERE ticket_id = ? AND key = ?").run(String(result || "").slice(0, 120), detail == null ? null : String(detail).slice(0, 400), Number(ticketId), String(key));
+  } catch {}
+}
+// One ledger row, for a caller that needs more than "was it claimed" — the sweep needs to know whether
+// the nudge SENT, and when, before it may close anything.
+export function ticketEvent(ticketId, key) {
+  try { const r = db.prepare("SELECT id, key, kind, detail, actor_name, result, created_at FROM ticket_events WHERE ticket_id = ? AND key = ?").get(Number(ticketId), String(key)); return r ? { ...r } : null; }
+  catch { return null; }
+}
+// Every ticket the Pending clock could act on. `awaiting_since IS NOT NULL` is deliberate: a ticket
+// that was already pending before the clock existed has no stamp, so the sweep never touches it —
+// nothing is retro-closed on the strength of a date the system never recorded.
+export function getPendingClockTickets() {
+  try {
+    return db.prepare("SELECT * FROM tickets WHERE status = 'pending' AND awaiting_since IS NOT NULL ORDER BY id ASC").all().map(decorateTicket);
+  } catch { return []; }
 }
 export function ticketEventClaimed(ticketId, key) {
   try { return !!db.prepare("SELECT 1 FROM ticket_events WHERE ticket_id = ? AND key = ?").get(Number(ticketId), String(key)); }

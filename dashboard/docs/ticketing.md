@@ -3,10 +3,10 @@
 Customer-facing support tickets: a number the customer can quote, a thread they can follow by email, files
 on both sides, and a Pending clock that nudges once and then closes rather than letting a request rot.
 
-Decided with the owner, 2026-12-11. Status: **phases 1–4 built** (§12) — a customer can open a ticket,
-read and answer it, and the four emails are wired behind the existing dormancy; the clock's stamps are
-live but the SWEEP (§5) is not. Marked _exists_ = was already there before this document. Repo is the
-source of truth; the Vault copy is a mirror.
+Decided with the owner, 2026-12-11. Status: **phases 1–5 built** (§12) — a customer can open a ticket,
+read and answer it, the four emails are wired behind the existing dormancy, and the Pending clock runs.
+Marked _exists_ = was already there before this document. Repo is the source of truth; the Vault copy is
+a mirror.
 
 ---
 
@@ -140,6 +140,38 @@ the one rule in this document not to relax.
 
 Every auto-close is logged with its reason and is reversible by Reopen, per the project's
 archive-not-delete and undo rules.
+
+**Built (phase 5).** `lib/ticket-sweep.js`: `ticketClockDue()` is the pure decision (what is due for one
+ticket, given the thresholds and whether a nudge has genuinely sent), `sweepTickets()` is the run, and
+`ticketClockDays()` reads the thresholds vault → env → default. Driven hourly from
+`instrumentation.js` and by `GET /api/cron/tickets` (admin session or `CRON_KEY`).
+
+Three deviations from this document, all deliberate:
+
+1. **Elapsed days, not calendar days.** `ticketDaysSince` counts whole 24-hour periods since the ask.
+   Calendar-day counting in Eastern would nudge and close SOONER — a ticket asked at 11pm would be one
+   day old an hour later — and the bias on something that closes a customer's request should be towards
+   waiting longer, not acting earlier. It is also immune to the server's timezone being wrong.
+2. **A late nudge restarts the promise.** If the nudge goes out on day 14 because email was dormant for
+   a fortnight, the close does not fire that same day just because day 5 is long past. It waits
+   `autoclose - nudge` days from the nudge ACTUALLY sending. Warning and closing in the same breath is
+   the same wrong as never warning at all, so the nudge's own sent-stamp is written into the ledger row
+   (`ticket_events.detail`, in the same UTC basis as `awaiting_since`) and the close reads it.
+3. **`solved → closed` at 7 days is NOT built.** It is still an open question in §13, and
+   `TICKET_SOLVED_CLOSE_DAYS` is therefore unused. Nothing auto-closes a solved ticket today.
+
+Also fixed, because the clock exposed it: **a staff ask while the ticket was ALREADY pending did not
+re-stamp the clock.** This section always said it should — `updateTicket` only stamped on a state
+*change*, and pending → pending is not one — so a ticket we added information to on day 4 would still
+have closed on day 5. It re-stamps now, without opening a new round: the round is what a nudge and a
+closure are claimed against, so it belongs to the ENTRY into pending, not to every ask within it.
+
+**Nothing is retro-acted on.** The sweep only reads tickets `WHERE status='pending' AND awaiting_since
+IS NOT NULL`, so a ticket that was already pending before phase 1 has no stamp and is never touched —
+no request is closed on the strength of a date the system never recorded.
+
+**Held is visible, not just logged.** A ticket past the close threshold whose nudge could not go out
+shows its age in red on the staff queue, and a `pending_held:<round>:<days>` line lands in its history.
 
 ### Where it runs
 
@@ -379,15 +411,27 @@ Each phase ends shippable, with `npm test` and `npm run build` green.
    nudge's copy ready for the sweep to call. Two things it forced: the grant no longer revokes its
    predecessor (§9), and the staff queue is now gated on a capability instead of the ticket's audience
    (below).
-5. **The Pending clock.** `lib/ticket-sweep.js`, boot scheduler, `/api/cron/tickets`, nudge + auto-close,
-   the "no nudge, no close" guard.
+5. **The Pending clock.** ✅ `lib/ticket-sweep.js` (pure `ticketClockDue` + `sweepTickets`), the boot
+   scheduler, `/api/cron/tickets`, nudge + auto-close, the "no nudge, no close" guard, and the overdue
+   marker on the queue. `solved → closed` is NOT in it — still an open question (§13).
 6. **Attachments.** `ticket_attachments`, the `ticket` media kind, the customer upload grant, the serve gate.
 7. **Ticket → service call.** Conversion, both-way link, category hand-over, shared closure.
 
-Phases 1–4 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
-`tests/ticket-email.test.mjs`. Until `RESEND_API_KEY` is set the confirmation screen's link is still the
-only way a public requester reaches their ticket — which is why the grant is minted at intake and not
-left to the email that will carry it.
+Phases 1–5 are done. Tests: `tests/ticket-status.test.mjs`, `tests/ticket-intake.test.mjs`,
+`tests/ticket-email.test.mjs`, `tests/ticket-sweep.test.mjs` — the last of which drives a real
+(throwaway) database through ask → nudge → close → never-twice, with the mailer OFF, because a dormant
+mailer is exactly the case the no-nudge-no-close rule has to survive.
+
+Until `RESEND_API_KEY` is set the confirmation screen's link is still the only way a public requester
+reaches their ticket — which is why the grant is minted at intake and not left to the email that will
+carry it. **While email is dormant the clock can nudge nobody, so it closes nothing**: every pending
+ticket past five days simply shows as overdue. That is the intended behaviour, not a gap.
+
+One incidental fix with a long reach: `lib/email.js` imported `./db`, `./auth` and
+`./appt-reminder-model` without file extensions. That resolves under the bundler but not under bare
+`node`, so nothing that imported the mailer could be tested — which is why phase 4 had to split the
+ticket copy into its own module to get tests onto it. The extensions are explicit now and
+`lib/email.js` loads in a test process.
 
 ### Fixed in passing (phase 4) — the staff queue was readable by any customer
 
@@ -412,7 +456,8 @@ filter still applies on top, within staff.
 - **Video attachments** (§8). Recommendation: no at launch.
 - ~~**Public-form rate limit** (§9)~~ — answered in phase 3: 5 per 10 minutes, per IP and per email, the
   numbers `/api/service-call` already uses.
-- **`solved → closed` at 7 days** (§4) — right, or should solved tickets just stay solved?
+- **`solved → closed` at 7 days** (§4) — right, or should solved tickets just stay solved? **Phase 5
+  shipped without it**; `TICKET_SOLVED_CLOSE_DAYS` exists and is unused. Nothing closes a solved ticket.
 - **First-response target.** `first_reply_at` is recorded from phase 1, but no SLA is enforced. If the
   office wants a target ("4 hours on urgent"), that is a later phase and needs the numbers.
 - **Email reply-in.** Declined for now: customers get links, not a reply-to-thread address. The inbound

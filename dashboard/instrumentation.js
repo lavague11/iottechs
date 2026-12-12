@@ -100,4 +100,19 @@ export async function register() {
 
   setTimeout(sweepWorkOrders, 140_000);             // ~2.5 min after boot
   setInterval(sweepWorkOrders, 60 * 60 * 1000);     // then hourly; both are time-since, not time-of-day
+
+  // The ticket Pending clock (docs/ticketing.md §5): nudge a customer who owes us information at 3
+  // days, close at 5. Only tickets in `pending` with a stamped awaiting_since are ever touched, every
+  // nudge and closure is claimed in ticket_events first, and a close NEVER happens on a nudge that
+  // did not genuinely send — so repeated or overlapping runs cannot nudge twice, close twice, or
+  // close a request we never managed to ask about.
+  const sweepTicketClock = async () => {
+    try {
+      const { sweepTickets } = await import("./lib/ticket-sweep.js");
+      const r = await sweepTickets();
+      if (r?.nudged || r?.closed || r?.held) console.log(`[tickets] nudged ${r.nudged}, closed ${r.closed}, held ${r.held} of ${r.scanned} pending`);
+    } catch (e) { console.error("[tickets] pending-clock sweep failed:", e?.message || e); }
+  };
+  setTimeout(sweepTicketClock, 160_000);            // ~2.5 min after boot
+  setInterval(sweepTicketClock, 60 * 60 * 1000);    // then hourly (the thresholds are day-grained)
 }
