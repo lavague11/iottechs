@@ -66,7 +66,11 @@ export function addendumPdfTotals(add = {}) {
 }
 
 // Bytes for the change-order PDF, in the proposal's design. `meta.customerName` is the human contact.
-export function buildAddendumProposalPdf(add = {}, { customerName = "", projectId = "", project = null, mode = "standard" } = {}) {
+// `signing` emits the signature block as e-sign FIELDS rather than a printed box (meta.__signing in
+// lib/proposal-pdf.js): same geometry, no AcroForm widgets, and the rectangles come back on `fields` as
+// page fractions. The page number each field carries is this document's own — a caller that appends the
+// page to another document has to offset it (lib/esign/addendum-doc.js does).
+export function buildAddendumProposalPdf(add = {}, { customerName = "", projectId = "", project = null, mode = "standard", signing = false } = {}) {
   const p = addendumAsProposal(add, { projectId });
   const meta = {
     customerName,
@@ -80,7 +84,8 @@ export function buildAddendumProposalPdf(add = {}, { customerName = "", projectI
     __docLabel: "CHANGE ORDER",
     __docType: DOC.ADDENDUM,    // named as an Addendum, by lib/doc-filename.js
     __return: true,
+    ...(signing ? { __signing: true, __fields: [] } : {}),
   };
   const doc = downloadProposalPdf(p, meta, {});
-  return { bytes: Buffer.from(doc.output("arraybuffer")), pageCount: doc.getNumberOfPages(), fileName: doc.__fileName };
+  return { bytes: Buffer.from(doc.output("arraybuffer")), pageCount: doc.getNumberOfPages(), fileName: doc.__fileName, fields: meta.__fields || [] };
 }

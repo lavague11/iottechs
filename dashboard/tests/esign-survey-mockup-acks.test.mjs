@@ -80,7 +80,11 @@ test("the signing pipeline threads the appendix + facts end to end (drift)", () 
 
   const signer = readFileSync(new URL("../app/project/[accessId]/esign/esign-signer.jsx", import.meta.url), "utf8");
   assert.ok(/prepareAppendix/.test(signer) && /fetch\("\/api\/esign\/prepare"/.test(signer), "the signer renders + POSTs the appendix to the route");
-  assert.ok(/startSignAction\(accessId, optKey, store\.get\(tokenKey\(accessId, optKey\)\)\)/.test(signer), "then opens the session on the prepared doc");
+  // The signer serves the proposal AND the change order, so it calls its three actions through a table
+  // rather than by name. The proposal's entry still has to BE the proposal's actions — the indirection is
+  // what lets one component sign both documents, never a place for them to be swapped.
+  assert.ok(/proposal: \{ start: startSignAction, save: saveSignValuesAction, complete: completeSignAction \}/.test(signer), "the proposal still signs through the proposal's own actions");
+  assert.ok(/act\.start\(accessId, optKey, store\.get\(tokenKey\(accessId, optKey\)\)\)/.test(signer), "then opens the session on the prepared doc");
 });
 
 test("sign-off: the signer emits a survey/mockup sign-off page + each signature spot is placed deliberately", () => {
@@ -99,9 +103,10 @@ test("sign-off: the signer emits a survey/mockup sign-off page + each signature 
   // adopt (field green only after the server confirms), and the last one auto-completes (no Finish to save).
   const signer = readFileSync(new URL("../app/project/[accessId]/esign/esign-signer.jsx", import.meta.url), "utf8");
   assert.ok(/const allPlaced = sigFields\.length > 0 && sigFields\.every\(\(f\) => placed\.has\(f\.key\)\)/.test(signer), "every signature spot must be placed");
-  assert.ok(/saveSignValuesAction\(accessId, sess\.token, \{ placed: nextKeys \}\)/.test(signer), "placing a spot persists it server-side (green only after the server confirms)");
+  assert.ok(/act\.save\(accessId, sess\.token, \{ placed: nextKeys \}\)/.test(signer), "placing a spot persists it server-side (green only after the server confirms)");
   assert.ok(/const canFinalize = sigCount > 0 && allPlaced && termsAgreed && !completed/.test(signer), "the explicit finalize is enabled only once every spot is placed + terms agreed");
-  assert.ok(/data-testid="esign-finish"[\s\S]*?Sign &amp; Accept Proposal/.test(signer), "finalizing is an explicit Sign & Accept Proposal action, not automatic on adopt");
+  assert.ok(/FINISH_LABEL = \{ proposal: "Sign & Accept Proposal"/.test(signer), "a proposal is still finalized by Sign & Accept Proposal");
+  assert.ok(/data-testid="esign-finish"[\s\S]*?\{finishLabel\}<\/button>/.test(signer), "finalizing is an explicit action on that button, not automatic on adopt");
   assert.ok(/else placeSaved\(f\.key\)/.test(signer), "tapping an empty spot with a signature adopted places + saves it");
   assert.ok(/done = system \? true : f\.type === "name" \? !!values\.name : placed\.has\(f\.key\)/.test(signer), "a signature spot shows the signature only once placed");
 });

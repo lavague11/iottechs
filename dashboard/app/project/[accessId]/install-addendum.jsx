@@ -4,7 +4,7 @@ import { useSearchParams } from "next/navigation";
 import { titleCase, addendumTotals } from "../../../lib/proposal";
 import { saveToolDataAction } from "./proposal-actions";
 import { logAddendumAction, sendAddendumApprovalAction, scheduleAddendumApprovalAction, cancelAddendumScheduleAction } from "./actions";
-import ProposalSignModal from "./proposal-sign-modal";
+import EsignSigner from "./esign/esign-signer";
 import SendScheduler from "./send-scheduler";
 import { can } from "../../../lib/roles";
 import AddendumBuilder from "./addendum-builder";
@@ -149,25 +149,17 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
   // Un-void: a voided addendum returns to pending (if never signed) or approved (if it had been signed).
   const unvoidAddendum = (id) => persist(addendums.map((a) => (a.id === id ? { ...a, status: a.signedName ? "approved" : "pending", voidedAt: undefined } : a)));
 
-  // ---- Approval (customer) — POSTs to the stable /api/addendum route (binds the signature to the
-  // add-on's content fingerprint, server-side). Uses an API route, not a server action, so a redeploy
-  // can't 404 the approval; a network failure resets the button and shows a retry instead of hanging.
-  async function approve(sign) {
-    setBusy(true); setSignErr(null);
-    let j;
-    try {
-      const res = await fetch("/api/addendum", {
-        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ project: accessId, addendumId: signId, sign }),
-      });
-      j = await res.json().catch(() => null);
-      if (!res.ok || !j?.ok) { setBusy(false); const m = String(j?.error || ""); setSignErr(m ? m.charAt(0).toUpperCase() + m.slice(1) : "Couldn't reach the server. Check your connection and try again — if it keeps happening, refresh the page."); return; }
-    } catch {
-      setBusy(false); setSignErr("Couldn't reach the server. Check your connection and try again — if it keeps happening, refresh the page."); return;
-    }
-    setBusy(false);
-    if (Array.isArray(j.addendums)) setAddendums(j.addendums);
-    setSignId(null);
+  // ---- Approval (customer) — the add-on is signed as a PAGE OF THE PROPOSAL, through the same PDF
+  // signer the contract uses (lib/esign/addendum-doc.js builds the document; esign/addendum-session.js
+  // signs it). The customer sees the agreement they already signed, then the new page at the end, and
+  // signs that last page. Closing the signer re-reads the list so the panel reflects what was signed.
+  function signedAndClosed() {
+    setSignId(null); setSignErr(null);
+    fetch(`/api/addendum?project=${encodeURIComponent(accessId)}`, { credentials: "same-origin" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((j) => { if (j?.ok && Array.isArray(j.addendums)) setAddendums(j.addendums); })
+      .catch(() => {});
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("iot:addendum-changed"));
   }
   const pending = addendums.filter((a) => a.status === "pending");
   if (!canBuild && addendums.length === 0) return null; // customer/tech see nothing until one exists
@@ -306,18 +298,18 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
         );
       })()}
 
-      <ProposalSignModal
-        open={!!signId}
-        heading="Approve Add-on"
-        subheading={signId ? addendums.find((a) => a.id === signId)?.title : ""}
-        defaultName={customerName || ""}
-        agreeText="I approve this job-site add-on and authorize the additional work and charges shown above."
-        accent="var(--green)"
-        busy={busy}
-        error={signErr}
-        onConfirm={approve}
-        onCancel={() => { setSignId(null); setSignErr(null); }}
-      />
+      {signId && (
+        <EsignSigner
+          accessId={accessId}
+          kind="addendum"
+          optKey={signId}
+          optLabel={addendums.find((a) => a.id === signId)?.title || ""}
+          reference="Change Order"
+          defaultName={customerName || ""}
+          onClose={() => { setSignId(null); setSignErr(null); }}
+          onDone={signedAndClosed}
+        />
+      )}
     </div>
   );
 }

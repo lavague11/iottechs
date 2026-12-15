@@ -6,7 +6,21 @@ import CaptureSheet from "./capture-sheet";
 import ConsentSheet from "./consent-sheet";
 import { Icon } from "./icons";
 import { ESG_CSS } from "./esign-css";
-import { startSignAction, saveSignValuesAction, completeSignAction } from "../esign-actions";
+import { startSignAction, saveSignValuesAction, completeSignAction,
+  startAddendumSignAction, saveAddendumSignValuesAction, completeAddendumSignAction } from "../esign-actions";
+
+// The same signer serves the proposal and the change order. They differ only in which three server
+// actions they call — the document, the fields, the placing and the flattening are identical, which is
+// the whole point of appending the add-on to the proposal instead of inventing a second document.
+// What the final button says. A change order is not the proposal, and telling a customer they are about
+// to "Accept Proposal" when they are approving a $200 line of added work is the kind of inherited label
+// that makes people hesitate over a signature.
+export const FINISH_LABEL = { proposal: "Sign & Accept Proposal", addendum: "Sign & Approve" };
+
+export const SIGN_ACTIONS = {
+  proposal: { start: startSignAction, save: saveSignValuesAction, complete: completeSignAction },
+  addendum: { start: startAddendumSignAction, save: saveAddendumSignValuesAction, complete: completeAddendumSignAction },
+};
 
 // The signer: the ACTUAL generated proposal PDF, page by page, with the signature / name / date fields
 // laid over the acceptance block. Full-screen, mobile-first (sticky Next/Finish bar, large tap targets).
@@ -47,7 +61,9 @@ const store = {
   set: (k, v) => { try { v ? sessionStorage.setItem(k, v) : sessionStorage.removeItem(k); } catch {} },
 };
 
-export default function EsignSigner({ accessId, optKey, optLabel, reference, defaultName = "", prepareAppendix = null, onClose, onDone }) {
+export default function EsignSigner({ accessId, optKey, optLabel, reference, defaultName = "", prepareAppendix = null, kind = "proposal", onClose, onDone }) {
+  const act = SIGN_ACTIONS[kind] || SIGN_ACTIONS.proposal;
+  const finishLabel = FINISH_LABEL[kind] || FINISH_LABEL.proposal;
   const [sess, setSess] = useState(null);      // { token }
   const [doc, setDoc] = useState(null);
   const [values, setValues] = useState({ name: null, signature: null, acks: {}, missing: [] });
@@ -98,7 +114,7 @@ export default function EsignSigner({ accessId, optKey, optLabel, reference, def
         if (live) setPrepping(false);
       }
       if (!live) return;
-      startSignAction(accessId, optKey, store.get(tokenKey(accessId, optKey))).then((r) => {
+      act.start(accessId, optKey, store.get(tokenKey(accessId, optKey))).then((r) => {
         if (!live) return;
         if (r?.error) { setFatal({ error: r.error, code: r.code }); return; }
         store.set(tokenKey(accessId, optKey), r.token);
@@ -142,7 +158,7 @@ export default function EsignSigner({ accessId, optKey, optLabel, reference, def
   async function save(patch, after) {
     if (!sess?.token) return;
     setBusy(true); setErr(null);
-    const r = await saveSignValuesAction(accessId, sess.token, patch).catch(() => ({ error: "Couldn't save. Try again." }));
+    const r = await act.save(accessId, sess.token, patch).catch(() => ({ error: "Couldn't save. Try again." }));
     setBusy(false);
     if (!handle(r)) return;
     setValues(r.values); after?.(r.values);
@@ -161,7 +177,7 @@ export default function EsignSigner({ accessId, optKey, optLabel, reference, def
     if (completingRef.current || !sess?.token) return;
     completingRef.current = true;
     setBusy(true); setErr(null);
-    const r = await completeSignAction(accessId, sess.token, null).catch(() => ({ error: "Couldn't complete signing. Try again." }));
+    const r = await act.complete(accessId, sess.token, null).catch(() => ({ error: "Couldn't complete signing. Try again." }));
     setBusy(false);
     if (!handle(r)) { completingRef.current = false; toast("err"); return; }   // allow a retry
     store.set(tokenKey(accessId, optKey), null);
@@ -174,7 +190,7 @@ export default function EsignSigner({ accessId, optKey, optLabel, reference, def
     if (!sess?.token || busy || placed.has(key)) return;
     const nextKeys = [...new Set([...placed, key])];
     setBusy(true); setErr(null);
-    const r = await saveSignValuesAction(accessId, sess.token, { placed: nextKeys }).catch(() => ({ error: "Couldn't save your signature. Try again." }));
+    const r = await act.save(accessId, sess.token, { placed: nextKeys }).catch(() => ({ error: "Couldn't save your signature. Try again." }));
     setBusy(false);
     if (!handle(r)) { toast("err"); return; }   // field stays ungreen — tap it again to retry
     setValues(r.values);
@@ -294,7 +310,7 @@ export default function EsignSigner({ accessId, optKey, optLabel, reference, def
         {!completed && !canFinalize && <button type="button" className="esg-go esg-ghost" data-testid="esign-next" disabled={!fields.length || !!fatal || busy} onClick={next}>Next</button>}
         {/* Explicit final acceptance — enabled only once every signature is placed + terms agreed. Becomes Close when done. */}
         {!completed
-          ? <button type="button" className="esg-go" data-testid="esign-finish" disabled={!canFinalize || !!fatal || busy} onClick={() => { setErr(null); finish(); }}>Sign &amp; Accept Proposal</button>
+          ? <button type="button" className="esg-go" data-testid="esign-finish" disabled={!canFinalize || !!fatal || busy} onClick={() => { setErr(null); finish(); }}>{finishLabel}</button>
           : <button type="button" className="esg-go" data-testid="esign-close" onClick={() => { if (doneResultRef.current) onDone?.(doneResultRef.current); else onClose?.(); }}>Close</button>}
       </div>
       {toastMsg && (

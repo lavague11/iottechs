@@ -8,6 +8,7 @@ import { callerFromCookies } from "../../../lib/esign/access";
 import { startSession, saveValues, publicSession } from "../../../lib/esign/session";
 import { requiredAcks, missingRequired } from "../../../lib/esign/capture";
 import { completeSession } from "../../../lib/esign/complete";
+import { openAddendumSession, saveAddendumValues, completeAddendumSession, missingForAddendum, publicSession as publicAddendumSession } from "../../../lib/esign/addendum-session";
 import { trustedClientIp } from "../../../lib/esign/client-ip";
 import { sanitizeProposal } from "../../../lib/proposal";
 
@@ -80,4 +81,45 @@ export async function completeSignAction(accessId, token, acks = null) {
   const { revalidatePath } = await import("next/cache");
   revalidatePath(`/project/${accessId}`);
   return { ok: true, stage: r.stage, proposal: sanitizeProposal(r.row, caller.role), signedDocId: r.signedDocId };
+}
+
+// ---- The change order ---------------------------------------------------------------------------
+// Same three steps, same signer component, against lib/esign/addendum-session.js: the document is the
+// proposal with the add-on appended, and the customer signs its last page. No acknowledgments — the terms
+// were agreed on the contract this page is being added to (see missingForAddendum), so the signer's
+// consent sheet is skipped by handing it an empty list rather than by a flag it has to understand.
+const addDocView = (d) => ({ id: d.id, sha256: d.sha256, version: d.version, fileName: d.meta?.fileName || null,
+  pageCount: d.meta?.pageCount || 0, fields: d.meta?.fields || [], option: d.meta?.addendumId || null,
+  basePageCount: d.meta?.basePageCount || 0 });
+const addValuesView = (v, doc) => ({ name: v?.name || null, signature: v?.signature ? { method: v.signature.method, data: v.signature.data } : null,
+  acks: {}, placed: Array.isArray(v?.placed) ? v.placed : [], missing: missingForAddendum(v, doc) });
+
+export async function startAddendumSignAction(accessId, addendumId, resumeToken = null) {
+  const { caller, ip, ua } = await ctx();
+  if (!caller) return { error: "Session expired — unlock the project again to sign.", code: "DENIED" };
+  let r;
+  try { r = await openAddendumSession({ accessId, addendumId: String(addendumId || ""), caller, resumeToken, ip, ua }); }
+  catch { return { error: "Couldn't prepare the change order.", code: "ERROR" }; }
+  if (!r.ok) return err(r);
+  return { ok: true, token: r.token, session: publicAddendumSession(r.session), doc: addDocView(r.doc),
+    values: addValuesView(r.values, r.doc), acks: [], resumed: !!r.resumed,
+    title: r.add?.title || "Change order" };
+}
+
+export async function saveAddendumSignValuesAction(accessId, token, patch) {
+  const { caller, ip, ua } = await ctx();
+  if (!caller) return { error: "Session expired — unlock the project again to sign.", code: "DENIED" };
+  const r = saveAddendumValues({ token, accessId, caller, patch: patch || {}, ip, ua });
+  if (!r.ok) return err(r);
+  return { ok: true, values: addValuesView(r.values, r.doc), expiresAt: r.expiresAt };
+}
+
+export async function completeAddendumSignAction(accessId, token) {
+  const { caller, ip, ua } = await ctx();
+  if (!caller) return { error: "Session expired — unlock the project again to sign.", code: "DENIED" };
+  const r = await completeAddendumSession({ token, accessId, caller, ip, ua });
+  if (!r.ok) return err(r);
+  const { revalidatePath } = await import("next/cache");
+  revalidatePath(`/project/${accessId}`);
+  return { ok: true, addendum: r.addendum, signedDocId: r.signedDocId };
 }
