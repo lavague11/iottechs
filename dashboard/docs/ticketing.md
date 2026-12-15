@@ -512,6 +512,36 @@ auditor that reads the queue and writes nothing. A customer is redirected to the
 request rather than refused, so the redirect does not confirm that a ticket id exists. The audience
 filter still applies on top, within staff.
 
+### Fixed after phase 7 — "Internal — hidden from the customer" was not true
+
+The mirror image of the phase-4 bug, and the reason that one is worth reading twice: phase 4 gated the
+STAFF queue on `audience` and should not have; the customer side was never gated on it and should have
+been. Unticking **Customer** under "Who can see this ticket" (admin/manager only) made the staff page
+promise *"Internal — hidden from the customer."*, while `getTicketsForCustomer` matched on identity
+alone — `opened_by_id`, `requester_email`, `requester_phone` — with no audience filter at all. On a
+ticket staff had deliberately made internal, the requester still saw it in their list, still saw **its
+subject**, and still saw every public reply. Internal notes were stripped the whole time
+(`customerTicketView`), which is exactly what made it easy to miss: the private part was safe, so the
+label looked kept. The subject is the dangerous half — it is where someone writes plainly *because* they
+believe the thing is hidden. Nothing had exploited it, and on the live data no internal ticket carried a
+customer identity (the auto-opened "Archived project: …" tickets record the ARCHIVING STAFF member's
+account id, not a customer's).
+
+The promise is now one predicate, `ticketFacesCustomer` (`lib/ticket-status.js`), asked at every door a
+customer can learn about a ticket through:
+
+| Door | Where | Note |
+|---|---|---|
+| Their list, their thread, their project page, the upload target, the file gate | `getTicketsForCustomer` (`lib/db.js`) | one chokepoint — all five callers resolve ownership through it |
+| A grant link, which has no account to resolve | `validateTicketGrant` (`lib/ticket-access.js`) | answers `NO_GRANT`, so the holder learns the link does not work, not that the thread was reclassified |
+| Mail, which arrives whether or not they go looking | `sendToRequester` (`lib/ticket-emails.js`) | returns BEFORE the claim, like the demo guard (§6) — so a ticket made customer-facing again can still send |
+
+Checked live rather than revoking grants on the flip, so one rule decides it in one place and ticking
+Customer back restores the list, the links they already hold, and the mail — exactly as the control
+implies. Strict: an audience with no `customer` in it, empty included, is internal. `tests/ticket-audience.test.mjs`
+asserts the caption and the three enforcement points together, so the label and the server cannot drift
+apart again.
+
 ---
 
 ## 13. Open — needs an answer before the phase that touches it

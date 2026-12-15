@@ -12,7 +12,7 @@
 // flagged internal rather than filtering it, so a caller that gets the flag wrong fails loudly
 // instead of mailing a private note to the customer. It has a test, not a comment.
 import { sendEmail, renderEmail, renderEmailText, absoluteUrl, customerCopyBcc, sendOfficeEmail, isDemoProject, isDemoAddress, emailEnabled } from "./email.js";
-import { ticketStatusKey } from "./ticket-status.js";
+import { ticketStatusKey, ticketFacesCustomer } from "./ticket-status.js";
 import { mintTicketGrant } from "./ticket-access.js";
 import { ticketEmailCopy, ticketRecipient } from "./ticket-email-copy.js";
 
@@ -52,6 +52,10 @@ function customerLink(ticket, email) {
 async function sendToRequester(ticket, key, kind, ctx) {
   const to = ticketRecipient(ticket);
   if (!to) return { skipped: "no-recipient" };
+  // An internal ticket writes to nobody outside the office — the strongest form of "hidden from the
+  // customer", because mail arrives whether or not they go looking. Like the demo guard, this
+  // returns BEFORE the claim is taken, so a ticket made customer-facing again can still send.
+  if (!ticketFacesCustomer(ticket)) return { skipped: "internal" };
   if (isDemoAddress(to.email)) return { skipped: "demo" };
   if (ticket.access_id) {
     try {

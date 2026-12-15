@@ -82,6 +82,17 @@ export function ticketDaysSince(ts, now = Date.now()) {
   return Math.max(0, Math.floor((now - t) / 86400000));
 }
 
+// Does this ticket face the customer at all? `audience` is the staff control under "Who can see
+// this ticket", and unticking Customer there promises "Internal — hidden from the customer." This
+// predicate IS that promise: every customer-side read goes through it, so the label is enforced by
+// the server rather than asserted by the UI. Strict — an audience with no "customer" in it, empty
+// included, is internal, because the whole purpose of the control is to say who is left out.
+export function ticketFacesCustomer(ticket) {
+  if (!ticket) return false;
+  const list = ticket.audienceList || String(ticket.audience || "").split(",");
+  return list.map((s) => String(s).trim()).includes("customer");
+}
+
 // Server-side strip for a reader who may not see internal notes: they are REMOVED from the payload,
 // not hidden in the UI (project rule 4 — sanitize, don't CSS-hide). docs/ticketing.md §7.
 export function sanitizeTicket(ticket, role) {

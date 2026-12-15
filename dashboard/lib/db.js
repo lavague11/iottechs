@@ -9,7 +9,7 @@ import { normalizePhone, normalizeEmail, phoneKey, rankCustomers } from "./crm.j
 import { sanitizeDiagnosis, stableJson, devicesFromCameras, emptyDiagnosis, proposalScopeLines } from "./svc-model.js";
 import { normalizeCategory as _normalizeExpenseCategory } from "./expense-model.js";
 import { SVC_STATUSES, SVC_STATUS_ALIAS, svcStatusLabel, svcAutoAdvance } from "./svc-status.js";
-import { TICKET_STATUS_ALIAS, TICKET_DONE_SQL, ticketStatusKey, ticketIsOpen, ticketNext, makeTicketNo } from "./ticket-status.js";
+import { TICKET_STATUS_ALIAS, TICKET_DONE_SQL, ticketStatusKey, ticketIsOpen, ticketNext, makeTicketNo, ticketFacesCustomer } from "./ticket-status.js";
 import { convertBlocker, svcIntakeFromTicket, svcCategoryKey, svcPriority, ticketCloseForSvcStage } from "./ticket-convert.js";
 import { missingReqs, nextStageOf, AUTO_STAGES, MASTER_ORDER } from "./stage-flow.js";
 import { isStampableCompletionDate } from "./completion-date.js";
@@ -5107,10 +5107,16 @@ export function createCustomerTicket({ name, email, phone, category, subject, me
 // A customer's own tickets — matched the way service calls are (intake often captures phone only),
 // plus anything opened under their account. Closed ones come back too: a customer looking for "that
 // thing I reported" is usually looking for a finished one.
+// An INTERNAL ticket is not one of them, however well the identity matches: audience is checked
+// FIRST, because identity is what the office cannot change and audience is what it deliberately
+// did. This one function is every customer-side read of a ticket — the list, the thread, the
+// project page, the upload target and the file gate all resolve ownership through it — so the
+// promise is kept in one place instead of five.
 export function getTicketsForCustomer({ userId = null, email = null, phone = null } = {}) {
   const d = String(phone || "").replace(/\D/g, "");
   const e = String(email || "").trim().toLowerCase();
   return db.prepare("SELECT * FROM tickets ORDER BY id DESC").all().filter((t) => {
+    if (!ticketFacesCustomer(t)) return false;
     if (userId && Number(t.opened_by_id) === Number(userId)) return true;
     if (e && t.requester_email && String(t.requester_email).toLowerCase() === e) return true;
     return d.length >= 7 && String(t.requester_phone || "").replace(/\D/g, "") === d;

@@ -9,6 +9,7 @@
 // conversation, which is the same exposure as the email it arrived in.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { sqliteHandle } from "./db.js";
+import { ticketFacesCustomer } from "./ticket-status.js";
 
 export const GRANT_TTL_DAYS = 30;
 const DAY_MS = 86400000;
@@ -57,6 +58,13 @@ export function validateTicketGrant(token, { now = Date.now() } = {}) {
   if (!row || !same(row.token_hash, hashToken(token))) return { ok: false, code: "NO_GRANT" };
   if (row.revoked_at) return { ok: false, code: "REVOKED" };
   if (Date.parse(String(row.expires_at).replace(" ", "T") + "Z") <= now) return { ok: false, code: "EXPIRED" };
+  // The grant is for a CONVERSATION WITH THE CUSTOMER, so it lives or dies with the audience: a
+  // ticket the office has since made internal stops opening. It answers NO_GRANT rather than a code
+  // of its own, so the holder learns the link does not work and not that the thread was
+  // reclassified. Checked live rather than revoking the rows on the flip, so one rule decides this
+  // in one place and re-ticking Customer restores the links they already hold, as it does the list.
+  const t = h().prepare("SELECT audience FROM tickets WHERE id = ?").get(Number(row.ticket_id));
+  if (!ticketFacesCustomer(t)) return { ok: false, code: "NO_GRANT" };
   return { ok: true, ticketId: Number(row.ticket_id), grant: row };
 }
 
