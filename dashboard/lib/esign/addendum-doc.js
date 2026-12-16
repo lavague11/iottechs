@@ -12,7 +12,7 @@
 // and the signature rectangles come back from it as page fractions, exactly as lib/esign/proposal-source.js
 // gets them. The only new work here is joining the two files and moving the field page numbers.
 import { PDFDocument } from "pdf-lib";
-import { sqliteHandle, getPublishedProposal, getJobByAccessId, getToolData, saveToolData } from "../db.js";
+import { sqliteHandle, getPublishedProposal, getLatestSignedVersion, getJobByAccessId, getToolData, saveToolData } from "../db.js";
 import { sanitizeProposal, addendumFingerprint } from "../proposal.js";
 import { downloadProposalPdf } from "../proposal-pdf.js";
 import { buildAddendumProposalPdf } from "../addendum-source.js";
@@ -50,6 +50,28 @@ export function addendumSignBlocker(add) {
   if (add.status === "approved" && !add.resignRequired) return "This add-on is already signed.";
   if (!(add.items || []).length) return "This add-on has nothing on it.";
   return null;
+}
+
+// Why the CONTRACT UNDERNEATH can't carry a change order right now, or null when it can. A separate
+// question from the add-on's own state: the change order is appended to the agreement in force and signed
+// on its last page, so the pages in front of that signature have to be an agreement that was accepted.
+//
+// What this catches: a project with signed history whose PUBLISHED version is a later, unsigned revision.
+// The base is built from the published row, so the customer would be shown a proposal with empty signature
+// boxes and asked to sign an addition to it. Nothing is misrepresented — the contract pointer is correctly
+// left alone — but it is incoherent paperwork, and the remedy is the office's: have the revision they sent
+// signed, and the change order appends to that.
+//
+// A project that was NEVER signed is deliberately left as it is. An add-on can be signed against an
+// unsigned quote today, the pointer guard holds, and whether that ought to exist at all is the owner's
+// call rather than a decision to slip in here. A voided signature reads as never-signed
+// (voidProposalSignature nulls signed_name), so it falls in the same open case.
+export function addendumBaseBlocker(accessId, row = getPublishedProposal(accessId)) {
+  if (!row) return "There's no proposal on this project to add to.";
+  if (row.signed_name) return null;
+  const signed = getLatestSignedVersion(accessId);
+  if (!signed) return null;
+  return `Version ${row.version} of this proposal isn't signed yet — a change order is added to the signed agreement, so that has to come first.`;
 }
 
 // ---- the base document -------------------------------------------------------------------------
@@ -93,7 +115,7 @@ export async function buildAddendumCombined(accessId, addendumId) {
   const row = getPublishedProposal(accessId);
   if (!row) return { error: "There's no proposal on this project to add to." };
   const add = findAddendum(accessId, addendumId);
-  const why = addendumSignBlocker(add);
+  const why = addendumSignBlocker(add) || addendumBaseBlocker(accessId, row);
   if (why) return { error: why };
 
   const base = baseProposalBytes(accessId, row);
@@ -147,6 +169,10 @@ export async function ensureAddendumUnsigned(accessId, addendumId, { by = null }
   if (why) return { error: why };
   const row = getPublishedProposal(accessId);
   if (!row) return { error: "There's no proposal on this project to add to." };
+  // Before the reuse path, not after it: a document built on an unsigned base when the rule was looser
+  // must not be handed back for signing now.
+  const baseWhy = addendumBaseBlocker(accessId, row);
+  if (baseWhy) return { error: baseWhy };
   const fp = addendumFingerprint(add);
   const want = { addendumId, fingerprint: fp, baseDocId: row.signed_doc_id || null };
 

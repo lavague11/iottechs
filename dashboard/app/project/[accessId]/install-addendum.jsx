@@ -41,6 +41,10 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
   const [draft, setDraft] = useState(() => (composeOnly ? { title: defaultTitle(), items: [], discount: "" } : null));      // { title, items, discount } the builder opens with
   const [signId, setSignId] = useState(null);
   const [signErr, setSignErr] = useState(null);
+  // Why no add-on here can be signed at all right now, from the server with the list (an unsigned contract
+  // underneath — lib/esign/addendum-doc.js addendumBaseBlocker). A property of the PROJECT, not of one
+  // add-on, so it gates every add-on's signature and the approval email that invites one.
+  const [signBlock, setSignBlock] = useState(null);
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(null); // { id, action: 'delete'|'void' }
   // Part B — approval-email prompt after creating/pricing an add-on (office). `emailPrompt` = the add-on id
@@ -57,7 +61,7 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
     let live = true;
     fetch(`/api/addendum?project=${encodeURIComponent(accessId)}`, { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((j) => { if (live && j?.ok && Array.isArray(j.addendums)) setAddendums(j.addendums); })
+      .then((j) => { if (live && j?.ok && Array.isArray(j.addendums)) { setAddendums(j.addendums); setSignBlock(j.signBlock || null); } })
       .catch(() => {});
     return () => { live = false; };
   }, [accessId]);
@@ -70,12 +74,12 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
   const sp = useSearchParams();
   const autoApproved = useRef(false);
   useEffect(() => {
-    if (autoApproved.current || !isCustomer || readOnly) return;
+    if (autoApproved.current || !isCustomer || readOnly || signBlock) return;
     const want = sp?.get("approve");
     if (!want) return;
     const a = addendums.find((x) => x.id === want && x.status === "pending" && !x.needsPricing);
     if (a) { autoApproved.current = true; setSignErr(null); setSignId(want); }
-  }, [sp, addendums, isCustomer, readOnly]);
+  }, [sp, addendums, isCustomer, readOnly, signBlock]);
 
   async function persist(next) {
     setAddendums(next);
@@ -157,7 +161,7 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
     setSignId(null); setSignErr(null);
     fetch(`/api/addendum?project=${encodeURIComponent(accessId)}`, { credentials: "same-origin" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((j) => { if (j?.ok && Array.isArray(j.addendums)) setAddendums(j.addendums); })
+      .then((j) => { if (j?.ok && Array.isArray(j.addendums)) { setAddendums(j.addendums); setSignBlock(j.signBlock || null); } })
       .catch(() => {});
     if (typeof window !== "undefined") window.dispatchEvent(new Event("iot:addendum-changed"));
   }
@@ -225,7 +229,12 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
               {a.needsPricing && a.status === "pending" && canBuild && canPrice && confirm?.id !== a.id && (
                 <button type="button" className="adn-approve" disabled={busy} onClick={() => startEdit(a)}>Add pricing</button>
               )}
-              {a.status === "pending" && isCustomer && !a.needsPricing && (
+              {/* The contract underneath isn't signed, so there is nothing to append this to yet: the reason
+                  stands where the signature would go, for whoever can act on it. The tech can't. */}
+              {a.status === "pending" && !a.needsPricing && signBlock && !isTech && (
+                <span className="adn-void-note">{signBlock}</span>
+              )}
+              {a.status === "pending" && isCustomer && !a.needsPricing && !signBlock && (
                 <button type="button" className="adn-approve" disabled={readOnly} title={readOnly ? "The customer signs here" : undefined}
                         onClick={() => { if (!readOnly) { setSignErr(null); setSignId(a.id); } }}>
                   {readOnly ? "Customer signs here" : a.resignRequired ? "Review & Sign" : "Approve & Sign"}
@@ -253,7 +262,7 @@ export default function InstallAddendum({ accessId, role, readOnly, customerName
               )}
             </div>
             {/* Part B — approval-email state for the office: schedule / sent / send-for-later. */}
-            {!isCustomer && !isTech && a.status === "pending" && !a.needsPricing && (
+            {!isCustomer && !isTech && a.status === "pending" && !a.needsPricing && !signBlock && (
               <div className="adn-email-row">
                 {a.scheduledSendAt ? (
                   <>

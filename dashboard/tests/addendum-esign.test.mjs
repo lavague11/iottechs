@@ -9,7 +9,9 @@
 //     name approval bound to, so editing the add-on mid-signature invalidates the session;
 //   · the record — completion writes exactly the fields the old approval wrote, so the balance, the
 //     lifecycle and every existing read keep working untouched;
-//   · the growth — once signed, the contract IS the longer document, so a second add-on appends to it.
+//   · the growth — once signed, the contract IS the longer document, so a second add-on appends to it;
+//   · the base — the pages in front of that signature are an agreement that was accepted, never a later
+//     revision that superseded one and was never signed itself.
 //
 // Every write lands in a THROWAWAY DB_DIR, set before lib/db.js is imported.
 import { test, before } from "node:test";
@@ -61,6 +63,17 @@ function project({ signed = false, list = [ADDON] } = {}) {
   db.markProposalSent(a, "T");
   if (signed) { db.selectProposalOption(a, "A"); db.signProposal(a, "Jordan Rivera", SIG, null); }
   addons(a, list);
+  return a;
+}
+
+// A project whose PUBLISHED version is a later, unsigned revision of a signed one — the shape three live
+// projects are in (ASC0034, ASC0058, ASC0118; docs/addendum-rerender-base.md). Signed v1, then the office
+// sent v2, which nobody has signed.
+function revisedAfterSigning({ signAgain = false } = {}) {
+  const a = project({ signed: true });
+  db.reviseProposal(a, "T");
+  db.markProposalSent(a, "T");
+  if (signAgain) { db.selectProposalOption(a, "A"); db.signProposal(a, "Jordan Rivera", SIG, null); }
   return a;
 }
 
@@ -274,6 +287,97 @@ test("POST /api/addendum no longer signs anything", () => {
 // A change order carries no acknowledgments (the terms were agreed on the contract this page is added to),
 // so the consent sheet is skipped and the capture sheet is the whole ceremony. One tick, next to the
 // signature it gates, is what keeps "I signed something" from being the customer's only account of it.
+// ---- the agreement underneath -------------------------------------------------------------------
+// A change order is appended to the agreement in force and signed on its last page, so the pages in front
+// of that signature have to be one that was accepted. The published row is not always a signed row: send a
+// revision after a signature and the base becomes an UNSIGNED proposal with empty signature boxes, which
+// is what the customer would then be asked to sign an addition to.
+test("a revision sent after a signature cannot carry a change order", async () => {
+  const a = revisedAfterSigning();
+  const row = db.getPublishedProposal(a);
+  assert.equal(row.version, 2);
+  assert.equal(row.signed_name, null, "the published version is the unsigned revision");
+  assert.ok(db.getLatestSignedVersion(a), "while the signature on version 1 is still on record");
+
+  const why = A.addendumBaseBlocker(a);
+  assert.match(why, /Version 2 of this proposal isn't signed yet/, "and the reason names the version to fix");
+
+  // Enforced where the document is made, where it is stored, and at the door — not only in the panel.
+  assert.equal((await A.buildAddendumCombined(a, "a1")).error, why);
+  assert.equal((await A.ensureAddendumUnsigned(a, "a1", { by: "customer" })).error, why);
+  const open = await S.openAddendumSession({ accessId: a, addendumId: "a1", caller: pin(a) });
+  assert.equal(open.ok, false);
+  assert.equal(open.code, "NOT_SIGNABLE");
+  assert.equal(open.error, why);
+  // Nothing was built: no document exists to be served or resumed.
+  assert.equal(A.findAddendum(a, "a1").unsignedDocId, undefined);
+});
+
+test("the gate is exactly that case, and no wider", async () => {
+  // Signed and published are the same row — the ordinary case, untouched.
+  const signed = project({ signed: true });
+  assert.equal(A.addendumBaseBlocker(signed), null);
+  assert.ok(!(await A.buildAddendumCombined(signed, "a1")).error);
+
+  // Signed again after the revision: the published row IS the signature again, so it reopens.
+  const resigned = revisedAfterSigning({ signAgain: true });
+  assert.equal(A.addendumBaseBlocker(resigned), null, "getting it signed is what unblocks it");
+  assert.ok(!(await A.buildAddendumCombined(resigned, "a1")).error);
+
+  // NEVER signed: deliberately still allowed. An add-on against an unsigned quote works today and the
+  // contract pointer is still not moved (see the pointer test above); whether it ought to exist at all is
+  // the owner's call, not this gate's.
+  const never = project();
+  assert.equal(A.addendumBaseBlocker(never), null);
+  assert.ok(!(await A.buildAddendumCombined(never, "a1")).error);
+
+  // And nothing sent at all is still its own answer, not this one.
+  const bare = db.createLeadProject("No Proposal Co", "noprop@example.com", "(201) 555-0170", "2503 Jay Pl", "cctv", "No Proposal Co");
+  assert.match(A.addendumBaseBlocker(bare.accessId || bare), /no proposal on this project/i);
+});
+
+test("voiding the signature under an open session stops it from completing", async () => {
+  // Two signed versions, so voiding the second leaves a signature on record and the gate applies. The
+  // version never changes, so the session's own version check cannot see this one.
+  const a = revisedAfterSigning({ signAgain: true });
+  const r = await ready(a);
+  assert.ok(S.validateAddendumSession(r.token, a, pin(a)).ok);
+
+  db.voidProposalSignature(a);                       // admin correction: the contract is no longer signed
+
+  const v = S.validateAddendumSession(r.token, a, pin(a));
+  assert.equal(v.ok, false);
+  assert.equal(v.code, "VOID");
+  assert.match(v.error, /isn't signed yet/);
+  const done = await S.completeAddendumSession({ token: r.token, accessId: a, caller: pin(a) });
+  assert.equal(done.ok, false);
+  assert.equal(A.findAddendum(a, "a1").status, "pending", "and nothing was recorded against it");
+});
+
+// The approval email INVITES a signature, so it answers to the same gate. Asserted on the source because
+// this suite runs with EMAIL_DISABLED=1, which returns before any of it (and turning that off here would
+// mean a test that tries to send mail).
+test("the approval email is not sent while the base is unsigned", () => {
+  const email = read("../lib/email.js");
+  const at = email.indexOf("export async function emailAddendumApproval(");
+  assert.ok(at > 0);
+  const body = email.slice(at, email.indexOf("export async function", at + 10));
+  assert.match(body, /addendumBaseBlocker\(accessId\)\) return \{ skipped: "base-unsigned" \}/);
+  assert.ok(body.indexOf('skipped: "not-pending"') < body.indexOf("base-unsigned"), "after the add-on's own checks");
+  // Not a permanent skip: signing the revision unblocks it, and the scheduled send should then still go.
+  assert.ok(!read("../lib/addendum-emails.js").includes("base-unsigned"));
+
+  // The panel learns it from the list it already reads, and shows the reason where the button was.
+  const route = read("../app/api/addendum/route.js");
+  assert.match(route, /signBlock: addendumBaseBlocker\(accessId\)/);
+  const panel = read("../app/project/[accessId]/install-addendum.jsx");
+  assert.match(panel, /setSignBlock\(j\.signBlock \|\| null\)/);
+  assert.match(panel, /signBlock && !isTech && \(\s*<span className="adn-void-note">\{signBlock\}<\/span>/);
+  assert.match(panel, /isCustomer && !a\.needsPricing && !signBlock && \(/, "no sign button while it is blocked");
+  assert.match(panel, /!a\.needsPricing && !signBlock && \(\s*<div className="adn-email-row">/, "and no send controls either");
+  assert.match(panel, /!isCustomer \|\| readOnly \|\| signBlock\) return;/, "nor does the approval link auto-open it");
+});
+
 test("a change order cannot be adopted until the attestation is ticked", () => {
   const signer = read("../app/project/[accessId]/esign/esign-signer.jsx");
   const sheet = read("../app/project/[accessId]/esign/capture-sheet.jsx");

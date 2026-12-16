@@ -1119,6 +1119,11 @@ export async function emailAddendumApproval(accessId, addendumId) {
     try { add = (JSON.parse(getToolData(accessId, "addendum")?.data || "{}").addendums || []).find((a) => a && a.id === addendumId); } catch {}
     if (!add) return { skipped: "no-addendum" };
     if (add.status !== "pending" || add.needsPricing) return { skipped: "not-pending" };
+    // Don't invite a signature the signer would refuse — the same base gate the document build applies.
+    // Deliberately not in addendum-emails.js's PERMANENT_SKIP: a scheduled send waits instead of being
+    // dropped, because signing the current revision unblocks it.
+    const { addendumBaseBlocker } = await import("./esign/addendum-doc.js");
+    if (addendumBaseBlocker(accessId)) return { skipped: "base-unsigned" };
 
     const m = (n) => "$" + (Math.round((+n || 0) * 100) / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const addTot = addendumTotals(add);

@@ -245,3 +245,46 @@ FROM proposals p JOIN sign_documents s ON s.id = p.signed_doc_id WHERE s.voided 
 
 For the base itself, call `baseProposalBytes(accessId)` and count `/Subtype /Image` occurrences in the
 returned bytes: zero on an unsigned render, two when a drawn signature is embedded.
+
+---
+
+## Resolution — 2026-12-16
+
+Recommendation 3 shipped in `a424b0f7` (voided documents, the pointer on a failed completion, the retired
+typed-name route). This pass closes recommendations 1 and 2.
+
+**The gate.** `addendumBaseBlocker(accessId, row)` in `lib/esign/addendum-doc.js` is the one place that
+answers whether the contract underneath can carry a change order. It blocks exactly the case this audit
+found: a project with signed history whose published row is a later, unsigned revision — the three
+projects above. The reason it returns names the version that needs signing, and it releases the moment
+that version is signed.
+
+Applied at every point that offers a signature, not only the one that builds the document:
+
+| where | what it stops |
+|---|---|
+| `buildAddendumCombined` | the combined PDF is never rendered on an unsigned base |
+| `ensureAddendumUnsigned` | before the reuse path, so a document built under the looser rule isn't served either |
+| `validateAddendumSession` | an open session dies when the signature underneath it is voided — the version doesn't change, so the session's own version check cannot see that |
+| `emailAddendumApproval` | the approval email doesn't invite a signature that would be refused (`skipped: "base-unsigned"`, deliberately not a PERMANENT_SKIP: a scheduled send waits instead of being dropped) |
+| `GET /api/addendum` → `signBlock` | the panel shows the reason where the button was, and the `?approve=` magic link stops auto-opening the signer |
+
+Recommendation 2 is answered by the gate rather than separately: once the divergent case is refused, the
+published row the base is built from IS the signed row in every project that has one, so preferring one
+over the other has nothing left to choose between.
+
+**Deliberately not changed.**
+
+- The **never-signed** case (ASC0128's shape) still signs. The open question at recommendation 1 is still
+  the owner's: should an amendment to an unaccepted quote exist at all? A voided signature reads as
+  never-signed (`voidProposalSignature` nulls `signed_name`), so it falls in the same open case.
+- `addendum_awaiting_signature` — the customer's required action and the portal's Change Order card still
+  say "Sign" on a blocked project, and the customer lands on the panel's reason instead of a signer. The
+  fact is counted in `getToolMeta` (`addendum.awaitingSignature`) and mirrored client-side in
+  `gateway-client.jsx:1971`, so gating it means changing a canonical lifecycle fact that the card, the
+  banner and the stage facts all read — a RED-lane change, and not this pass's.
+- Recommendation 4 (a live completion through **Sign & Approve** on a stored-PDF project) is still open.
+
+**Verified live** on a local journey-test project (ASC0130) built in the divergent shape — signed v1, v2
+sent and unsigned, one pending add-on. The customer's approval link opened the portal with the reason and
+no Approve & Sign button; signing v2 brought the button back.

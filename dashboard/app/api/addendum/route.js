@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { getToolData, customerOwnsProjectAccount } from "../../../lib/db";
 import { can } from "../../../lib/roles";
+import { addendumBaseBlocker } from "../../../lib/esign/addendum-doc";
 
 // Stable JSON endpoint for the job-site ADDENDUM flow — READ the add-on list and the customer's SIGN
 // approval. This lives on /api/addendum instead of the per-page server actions (getToolDataAction /
@@ -49,14 +50,17 @@ function sanitize(list, role) {
   });
 }
 
-// GET /api/addendum?project=ASC0049 → { ok, addendums } for the caller (sanitized by role).
+// GET /api/addendum?project=ASC0049 → { ok, addendums, signBlock } for the caller (sanitized by role).
+// signBlock is why no add-on on this project can be signed right now (an unsigned contract underneath) or
+// null. It rides with the list because the panel already reads this route, and the alternative was a new
+// prop threaded through six call sites to carry one server fact.
 export async function GET(req) {
   const tok = await caller();
   if (!tok) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
   const accessId = new URL(req.url).searchParams.get("project");
   if (!accessId) return Response.json({ ok: false, error: "no project" }, { status: 400 });
   if (!canRead(tok, accessId)) return Response.json({ ok: false, error: "forbidden" }, { status: 403 });
-  return Response.json({ ok: true, addendums: sanitize(listOf(accessId).addendums, tok.role) });
+  return Response.json({ ok: true, addendums: sanitize(listOf(accessId).addendums, tok.role), signBlock: addendumBaseBlocker(accessId) });
 }
 
 // POST /api/addendum is RETIRED. It typed a name into the add-on record and called that a signature:

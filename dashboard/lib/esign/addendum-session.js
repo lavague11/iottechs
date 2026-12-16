@@ -20,7 +20,7 @@ import { maySignProposal } from "./access.js";
 import { mergeValues, cleanName, parsePngDataUrl } from "./capture.js";
 import { flattenSigned } from "./flatten.js";
 import { buildCertificate } from "./certificate.js";
-import { ensureAddendumUnsigned, findAddendum, addendumSignBlocker, patchAddendum } from "./addendum-doc.js";
+import { ensureAddendumUnsigned, findAddendum, addendumSignBlocker, addendumBaseBlocker, patchAddendum } from "./addendum-doc.js";
 
 export const SESSION_TTL_MS = 30 * 60 * 1000;
 const h = () => sqliteHandle();
@@ -77,6 +77,10 @@ export function validateAddendumSession(token, accessId, caller, { now = Date.no
   const add = findAddendum(s.project_access_id, addendumId);
   const why = addendumSignBlocker(add);
   if (why) return fail(add?.status === "approved" ? "USED" : "CHANGED", why);
+  // The contract underneath has to still be a signed one. Voiding the proposal's signature leaves the
+  // published row unsigned at the SAME version, so the version check above cannot see it.
+  const baseWhy = addendumBaseBlocker(s.project_access_id, row);
+  if (baseWhy) return fail("VOID", baseWhy);
   // Against the LIVE add-on, not against the document's own record of it: the stored document and the
   // session agree with each other by construction, so comparing those two would never catch the thing
   // that actually matters — the office editing the add-on while the customer has it open.
