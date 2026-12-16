@@ -62,13 +62,18 @@ export function addendumSignBlocker(add) {
 // left alone — but it is incoherent paperwork, and the remedy is the office's: have the revision they sent
 // signed, and the change order appends to that.
 //
+// And the case after it: a signature that was VOIDED. The void nulls every signed_* field, so the row
+// reads exactly like one that was never signed — which would let a change order be signed onto a contract
+// somebody has just repudiated. They are not the same thing, so the void now records itself
+// (proposals.signature_voided_at) and this reads that rather than inferring it from an absence.
+//
 // A project that was NEVER signed is deliberately left as it is. An add-on can be signed against an
 // unsigned quote today, the pointer guard holds, and whether that ought to exist at all is the owner's
-// call rather than a decision to slip in here. A voided signature reads as never-signed
-// (voidProposalSignature nulls signed_name), so it falls in the same open case.
+// call rather than a decision to slip in here.
 export function addendumBaseBlocker(accessId, row = getPublishedProposal(accessId)) {
   if (!row) return "There's no proposal on this project to add to.";
   if (row.signed_name) return null;
+  if (row.signature_voided_at) return `The signature on version ${row.version} was voided — a change order is added to a signed agreement, so it has to be signed again first.`;
   const signed = getLatestSignedVersion(accessId);
   if (!signed) return null;
   return `Version ${row.version} of this proposal isn't signed yet — a change order is added to the signed agreement, so that has to come first.`;

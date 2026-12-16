@@ -810,6 +810,10 @@ export async function emailContractSigned(accessId, { signerName = null, custome
     try { const { getProjectFinancialState } = await import("./db.js"); const fin = getProjectFinancialState(accessId); const t = Number(fin?.total || 0); if (t > 0) money = "$" + t.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }); } catch { /* amount is best-effort */ }
     const att = await signedPdfAttachment(accessId);
     const attachments = att ? [att] : undefined;
+    // This one goes to the OFFICE, not the customer, and "a contract was signed" is worth knowing with or
+    // without the PDF — a signature captured outside the PDF path never has one. So it still sends; what it
+    // must not do is claim an attachment that isn't there (see the footnote).
+    if (!att) console.warn(`[email:contract-signed] ${accessId}: no signed PDF to attach`);
     const payload = {
       heading: "Contract Signed Successfully",
       intro: `${who} has signed and completed their IOT TECHS proposal${money ? ` — ${money}` : ""}.`,
@@ -822,7 +826,7 @@ export async function emailContractSigned(accessId, { signerName = null, custome
       ].filter(Boolean),
       ctaLabel: "Review Signed Contract",
       ctaUrl,
-      footNote: "The signed document is attached and saved to the project. IOT TECHS — Automated Notification.",
+      footNote: `${att ? "The signed document is attached and saved to the project." : "No signed document was available to attach — open the project to review it."} IOT TECHS — Automated Notification.`,
     };
     const subject = `${who} signed proposal${money ? ` — ${money}` : ""}`;
     const results = [];
@@ -993,7 +997,16 @@ export async function emailProposalSigned(accessId) {
   return onceForProject(accessId, "proposal_signed", async () => {
     const { due } = await upFrontDue(accessId);
     const att = await signedPdfAttachment(accessId);
-    const attachments = att ? [att] : undefined;
+    // The document IS this email: both versions of the copy below tell the customer their agreement is
+    // attached. No attachment (voided, or a signature captured outside the PDF path) means no send — being
+    // told your signed agreement is attached when nothing is is worse than hearing nothing. Returning
+    // neither ok nor skipped makes onceForProject RELEASE the claim, so it can still go out if the
+    // document appears later, instead of being marked sent forever.
+    if (!att) {
+      console.warn(`[email:proposal-signed] ${accessId}: no signed PDF to attach — not sending`);
+      return { ok: false, error: "no-signed-pdf" };
+    }
+    const attachments = [att];
     const moneyText = "$" + due.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     if (due > 0.005) {
       return sendCustomerEmail(accessId, {

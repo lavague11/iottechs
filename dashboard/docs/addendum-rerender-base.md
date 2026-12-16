@@ -288,3 +288,117 @@ over the other has nothing left to choose between.
 **Verified live** on a local journey-test project (ASC0130) built in the divergent shape — signed v1, v2
 sent and unsigned, one pending add-on. The customer's approval link opened the portal with the reason and
 no Approve & Sign button; signing v2 brought the button back.
+
+---
+
+## Close-out + base validity — 2026-12-16
+
+### 1 · "Signed and attached" has to be true
+
+`signedPdfAttachment` returning null did not stop either contract email. Both sent anyway, and the
+customer's copy says, in both of its branches, *"Your agreement is signed and attached."*
+
+- **`emailProposalSigned` (the customer's own copy) now does not send at all without the document.** It
+  logs and returns `{ ok: false, error: "no-signed-pdf" }` — neither `ok` nor `skipped`, which is what
+  makes `onceForProject` RELEASE the claim rather than record the email as sent, so it can still go out
+  if the document appears later.
+- **`emailContractSigned` (the office alert) still sends** — deliberately not aborted. It goes to
+  `adminNotifyRecipients()` + Maya, never to the customer, and "a contract was signed" is worth knowing
+  with or without the PDF; a signature captured through the typed-name panel never has one. What it does
+  now is stop *claiming* an attachment it hasn't got (the footnote is conditional) and log that it had
+  none.
+
+**Consequence worth knowing:** `app/project/[accessId]/approval-panel.jsx` still offers a customer a
+typed-name "Sign Agreement" (via `signProposalAction`), and that path stores no PDF — so a signature
+captured there now sends the customer no confirmation email at all, where before it sent one claiming an
+attachment. If the preferred answer is "send it, minus the word attached", that is a copy change in the
+two branches of `emailProposalSigned`, not a structural one.
+
+`tests/signed-email-requires-attachment.test.mjs` proves it on the wire rather than in the source: email
+is enabled with a fake key and `fetch` is replaced, so "no email leaves" is an assertion about what was
+actually sent.
+
+### 2 · The failed-completion restore, actually failed
+
+The restore was previously held by a source-order guard, because the throw has to land between the pointer
+advance and the end of `completeAddendumSession`, and every binding in that window is an ESM import.
+
+**It can be injected without mocking — through the database.** The statement immediately after the advance
+is `UPDATE sign_sessions SET state='signed'`, so a trigger that refuses exactly that write puts the
+completion into its catch block at precisely the point that matters:
+
+```sql
+CREATE TRIGGER inject_complete_fail BEFORE UPDATE ON sign_sessions
+  WHEN NEW.state='signed' BEGIN SELECT RAISE(ABORT, 'injected'); END;
+```
+
+The test signs one add-on (so the contract pointer is a real prior document), arms the trigger, drives a
+second to completion, and asserts `signed_doc_id` and `sign_status` are back on the first document, that
+the first document is NOT voided, and that the second add-on is still `pending`. `recordSignEvent` was the
+other candidate and is useless for this: it swallows its own errors by design.
+
+### 3 · The combined document, rendered
+
+Built for the ASC0038 shape — its payload, its `signed_name`, its `signature_data`, cloned into a
+journey-test project (ASC0131) because adding an add-on to the real project would mean writing to it. The
+only thing not faithful is the signing date, which is the clone's.
+
+```
+BASE SOURCE: rendered   basePages=1   totalPages=2
+  field name_A (name) -> page 2
+  field date_A (date) -> page 2
+  field signature_A (signature) -> page 2
+page 1: 1 image   <- the customer's drawn signature
+page 2: 0 images  <- nothing signed there yet, which is the point
+```
+
+Page 1 carries ACCEPTANCE OF PROPOSAL with the drawn signature, the signer's name and the green ACCEPTED
+stamp; page 2 is the change order with its own acceptance block and an empty signature field. All three
+field offsets land on page 2 and none on the contract.
+
+### 4 · A voided signature is a fact, not an absence
+
+**Confirmed.** `voidProposalSignature` nulled `signed_name`, `signed_at`, `signature_data`,
+`signed_fingerprint`, `signed_payload`, `signed_doc_id` and `sign_status` — after which the row is
+**indistinguishable** from one that was never signed, and `addendumBaseBlocker` let a change order be
+signed onto a contract somebody had just repudiated.
+
+How the three states could be told apart:
+
+| | never signed (a) | signed, then voided (b) | valid signature (c) |
+|---|---|---|---|
+| `signed_name` | null | null | set |
+| voided `sign_documents` row, kind `signed` | none | one — **only on the PDF path** | none |
+| `sign_events` kind `completed` | none | one — **only on the PDF path** | one |
+| project event log | none | a line of prose | — |
+
+Every inference available was partial: half of this project's signed proposals predate the PDF path, so a
+typed-name signature that is then voided leaves no document and no sign event, and the event log is text.
+So the void now **records itself**: `proposals.signature_voided_at` (ensure-column migration), stamped by
+`voidProposalSignature` and cleared by `signProposal`. `addendumBaseBlocker` reads that and blocks state
+(b) at the same five points, with its own reason naming the version. State (a) is unchanged.
+
+One caller had to be separated out: `lib/esign/complete.js` calls `voidProposalSignature` to roll back a
+completion that *failed*. Nobody signed anything in that case, so it passes `{ recordVoid: false }` — a
+rollback is not a repudiation, and stamping it would block change orders on a project whose customer
+simply has not signed yet.
+
+### 5 · Voiding the contract no longer unsigns the change orders
+
+**Confirmed, and they are distinguishable.** The bulk void was
+`WHERE proposal_id=? AND kind IN ('signed','certificate')`, and add-on documents are stored under the same
+`proposal_id`. They are told apart by their `meta`: an add-on's signed document and certificate carry
+**`meta.addendumId`** (`lib/esign/addendum-session.js`), while the base contract's carry **`meta.option`**
+(`lib/esign/complete.js`) and no `addendumId`. The void now skips any document carrying `addendumId`.
+
+What still happens, and should: `signed_doc_id` is cleared, so the project has no contract document — on a
+project with signed add-ons that pointer was the COMBINED document, which is itself an add-on document and
+therefore survives as the add-on's own record rather than as the contract. The add-on record keeps its
+`approved` status, its `signedFingerprint` and its certificate, and stays readable by the customer
+(`lib/esign/serve.js` only restricts VOIDED documents to the office).
+
+### Still open
+
+- The never-signed case (a) — the owner's question from recommendation 1.
+- `addendum_awaiting_signature` / customer-action wording — a RED-lane change, untouched by request.
+- Recommendation 4: a live completion through **Sign & Approve** on a stored-PDF project.

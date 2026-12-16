@@ -121,7 +121,7 @@ export async function completeSession({ token, accessId, caller, ip = null, ua =
   } catch (e) {
     // Undo whatever the lifecycle already recorded so a failed completion leaves nothing half-signed.
     try {
-      if (signedRow) voidProposalSignature(accessId);
+      if (signedRow) voidProposalSignature(accessId, { recordVoid: false });   // a rollback, not a repudiation
       if (weAccepted) selectProposalOption(accessId, s.option_key);
       for (const id of created) h().prepare("UPDATE sign_documents SET voided=1 WHERE id=?").run(id);
       setProposalSignPointers(row.id, { signedDocId: null, signStatus: "signing" });

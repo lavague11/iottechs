@@ -1619,6 +1619,10 @@ function init() {
   // exact payload that was signed. `proposal_signed` is only satisfied while signed_fingerprint still
   // matches the live payload; a signed version's PDF renders from signed_payload (the exact artifact).
   if (!propCols.includes("signed_fingerprint"))  db.exec("ALTER TABLE proposals ADD COLUMN signed_fingerprint TEXT");
+  // Voiding a signature nulls every signed_* field, which leaves the row indistinguishable from one that
+  // was never signed — and "never signed" and "signed, then repudiated" are not the same contract. This
+  // keeps the fact the void itself used to throw away (lib/esign/addendum-doc.js addendumBaseBlocker).
+  if (!propCols.includes("signature_voided_at")) db.exec("ALTER TABLE proposals ADD COLUMN signature_voided_at TEXT");
   if (!propCols.includes("signed_payload"))      db.exec("ALTER TABLE proposals ADD COLUMN signed_payload TEXT");
   if (!propCols.includes("signed_acks"))         db.exec("ALTER TABLE proposals ADD COLUMN signed_acks TEXT");   // { ackKey: bool } — the Section 83 initials the customer checked at signing
   // Internal admin review of a SIGNED contract — separate from the customer's acceptance. The customer's
@@ -8072,7 +8076,7 @@ export function signProposal(accessId, name, signatureData, acks) {
     const clean = {}; for (const k of Object.keys(acks)) clean[String(k).slice(0, 40)] = !!acks[k];
     acksJson = JSON.stringify(clean).slice(0, 2000);
   }
-  db.prepare("UPDATE proposals SET signed_name=?, signed_at=datetime('now','localtime'), signature_data=?, signed_fingerprint=?, signed_payload=?, signed_acks=?, updated_at=datetime('now','localtime') WHERE id=?")
+  db.prepare("UPDATE proposals SET signed_name=?, signed_at=datetime('now','localtime'), signature_data=?, signed_fingerprint=?, signed_payload=?, signed_acks=?, signature_voided_at=NULL, updated_at=datetime('now','localtime') WHERE id=?")
     .run(String(name || "").slice(0, 120), signatureData ? String(signatureData).slice(0, 200000) : null, fp, cur.payload || null, acksJson, cur.id);
   // Stage 4 item 1 of docs/customer-flow-v2.md — the signed proposal auto-DRAFTS the work order. It lives
   // here rather than in each caller so every signing path gets it: the PDF e-sign (lib/esign/complete.js)
@@ -8261,12 +8265,23 @@ export function deleteProjectPayment(accessId, id, actor) {
 
 // Void a customer signature on the active proposal (admin/manager correction path). The proposal
 // record is preserved; only the signature fields are cleared so it can be re-signed.
-export function voidProposalSignature(accessId) {
+export function voidProposalSignature(accessId, { recordVoid = true } = {}) {
   const cur = getPublishedProposal(accessId);   // void the signature on the published/signed version
   if (!cur) return null;
-  db.prepare("UPDATE proposals SET signed_name=NULL, signed_at=NULL, signature_data=NULL, signed_fingerprint=NULL, signed_payload=NULL, updated_at=datetime('now','localtime') WHERE id=?").run(cur.id);
-  // E-sign: the stored signed PDF + certificate stay in history (voided, never erased) and the proposal stops pointing at them.
-  db.prepare("UPDATE sign_documents SET voided=1 WHERE proposal_id=? AND kind IN ('signed','certificate')").run(cur.id);
+  // recordVoid=false is the ROLLBACK caller (lib/esign/complete.js): a completion that failed never
+  // produced a signature, so the row must read as unsigned rather than as repudiated.
+  db.prepare(`UPDATE proposals SET signed_name=NULL, signed_at=NULL, signature_data=NULL, signed_fingerprint=NULL, signed_payload=NULL,
+      signature_voided_at=${recordVoid ? "datetime('now','localtime')" : "NULL"}, updated_at=datetime('now','localtime') WHERE id=?`).run(cur.id);
+  // E-sign: the stored signed PDF + certificate stay in history (voided, never erased) and the proposal
+  // stops pointing at them. THE BASE CONTRACT'S ONLY: a change order is signed separately, on its own
+  // page, against its own fingerprint, and correcting the signature on the agreement underneath is not a
+  // repudiation of that. Add-on documents (and the combined contract an add-on signature produces) carry
+  // meta.addendumId; the base contract's carry meta.option instead, which is what tells them apart.
+  for (const r of db.prepare("SELECT id, meta FROM sign_documents WHERE proposal_id=? AND kind IN ('signed','certificate') AND voided=0").all(cur.id)) {
+    let meta = null; try { meta = r.meta ? JSON.parse(r.meta) : null; } catch { meta = null; }
+    if (meta && meta.addendumId) continue;
+    db.prepare("UPDATE sign_documents SET voided=1 WHERE id=?").run(r.id);
+  }
   db.prepare("UPDATE proposals SET signed_doc_id=NULL, sign_status=NULL WHERE id=?").run(cur.id);
   return getPublishedProposal(accessId);
 }

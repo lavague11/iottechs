@@ -348,10 +348,117 @@ test("voiding the signature under an open session stops it from completing", asy
   const v = S.validateAddendumSession(r.token, a, pin(a));
   assert.equal(v.ok, false);
   assert.equal(v.code, "VOID");
-  assert.match(v.error, /isn't signed yet/);
+  assert.match(v.error, /was voided/, "the more precise of the two reasons wins");
   const done = await S.completeAddendumSession({ token: r.token, accessId: a, caller: pin(a) });
   assert.equal(done.ok, false);
   assert.equal(A.findAddendum(a, "a1").status, "pending", "and nothing was recorded against it");
+});
+
+// ---- a voided signature is not an absence ---------------------------------------------------------
+// Voiding nulls every signed_* field, which left the row reading exactly like one that was never signed —
+// so a change order could be signed onto a contract somebody had just repudiated. The void now records
+// itself, and the gate reads that record rather than inferring from what is missing.
+test("a signature that was voided blocks a change order; one that never existed does not", async () => {
+  const a = project({ signed: true });
+  assert.equal(A.addendumBaseBlocker(a), null, "while it stands, an add-on is fine");
+
+  db.voidProposalSignature(a);
+  const row = db.getPublishedProposal(a);
+  assert.equal(row.signed_name, null, "the void takes every signed field with it");
+  assert.ok(row.signature_voided_at, "so the fact itself has to be written down");
+
+  const why = A.addendumBaseBlocker(a);
+  assert.match(why, /signature on version 1 was voided/);
+  // The same five points as the revision case.
+  assert.equal((await A.buildAddendumCombined(a, "a1")).error, why);
+  assert.equal((await A.ensureAddendumUnsigned(a, "a1", { by: "customer" })).error, why);
+  const open = await S.openAddendumSession({ accessId: a, addendumId: "a1", caller: pin(a) });
+  assert.equal(open.ok, false);
+  assert.equal(open.code, "NOT_SIGNABLE");
+  assert.equal(open.error, why);
+
+  // A proposal nobody ever signed is a different thing, and is deliberately left alone.
+  assert.equal(A.addendumBaseBlocker(project()), null);
+
+  // And signing it again clears the mark — the gate releases, it does not latch. (The acceptance itself
+  // survives a void, so there is nothing to re-accept: selectProposalOption would TOGGLE it back off.)
+  assert.ok(db.signProposal(a, "Jordan Rivera", SIG, null), "the voided version can be signed again");
+  assert.equal(db.getPublishedProposal(a).signature_voided_at, null);
+  assert.equal(A.addendumBaseBlocker(a), null);
+});
+
+test("a completion that FAILED is a rollback, not a repudiation", () => {
+  // complete.js undoes a half-finished first signature by calling voidProposalSignature. Nobody signed
+  // anything in that case, so stamping the proposal as repudiated would block change orders on a project
+  // whose customer simply has not signed yet.
+  assert.match(read("../lib/esign/complete.js"), /voidProposalSignature\(accessId, \{ recordVoid: false \}\)/);
+  const a = project({ signed: true });
+  db.voidProposalSignature(a, { recordVoid: false });
+  assert.equal(db.getPublishedProposal(a).signature_voided_at, null, "it reads as unsigned, not as voided");
+  assert.equal(A.addendumBaseBlocker(a), null);
+});
+
+// ---- voiding the contract does not unsign the change order ----------------------------------------
+// Add-on documents share the proposal's id, so the bulk void that withdrew the contract's PDF withdrew
+// every signed change order with it. They are told apart by meta.addendumId: the base contract's
+// documents carry meta.option instead.
+test("voiding the contract's signature leaves a separately signed change order alone", async () => {
+  const a = project({ signed: true });
+  const r = await ready(a);
+  const done = await S.completeAddendumSession({ token: r.token, accessId: a, caller: pin(a) });
+  assert.ok(done.ok, done.error);
+
+  // The contract's own PDF + certificate, as the PDF signing path leaves them (meta.option, no addendumId).
+  const row = db.getPublishedProposal(a);
+  const baseDoc = store.storeDocument({ proposalId: row.id, accessId: a, version: row.version, kind: "signed",
+    bytes: Buffer.from("%PDF-1.7 contract %%EOF"), meta: { option: "A", fileName: "Contract - Signed.pdf" } });
+  const baseCert = store.storeDocument({ proposalId: row.id, accessId: a, version: row.version, kind: "certificate",
+    bytes: Buffer.from("%PDF-1.7 cert %%EOF"), meta: { option: "A", fileName: "Certificate.pdf" } });
+
+  db.voidProposalSignature(a);
+
+  assert.equal(store.getDocumentInfo(baseDoc.id).voided, true, "the contract's signature is withdrawn");
+  assert.equal(store.getDocumentInfo(baseCert.id).voided, true, "and so is its certificate");
+  assert.equal(store.getDocumentInfo(done.signedDocId).voided, false, "the change order they signed is not");
+  assert.equal(store.getDocumentInfo(done.certificateDocId).voided, false, "nor is its certificate");
+  assert.equal(A.findAddendum(a, "a1").status, "approved", "and the add-on record still stands");
+  // What the void DOES do is leave the project without a contract document, which is the point of it.
+  assert.equal(db.getPublishedProposal(a).signed_doc_id, null);
+  assert.equal(db.getPublishedProposal(a).sign_status, null);
+});
+
+// ---- the failure path, actually failed --------------------------------------------------------------
+// The pointer restore was previously held by a source-order guard because the throw had to happen between
+// the pointer advance and the end of the completion, and every binding there is an ESM import. The
+// DATABASE is injectable where the module graph is not: the statement right after the advance marks the
+// session signed, so a trigger that refuses exactly that write puts the completion in its catch block at
+// precisely the point that matters.
+test("a completion that fails AFTER the pointer moved puts the contract back", async () => {
+  const a = project({ signed: true, list: [ADDON, { ...ADDON, id: "a2", title: "Third camera run" }] });
+  const r1 = await ready(a, "a1");
+  const first = await S.completeAddendumSession({ token: r1.token, accessId: a, caller: pin(a) });
+  assert.ok(first.ok, first.error);
+  const before = db.getPublishedProposal(a);
+  assert.equal(before.signed_doc_id, first.signedDocId, "the contract is the document just signed");
+
+  const h = db.sqliteHandle();
+  h.exec("CREATE TRIGGER inject_complete_fail BEFORE UPDATE ON sign_sessions WHEN NEW.state='signed' BEGIN SELECT RAISE(ABORT, 'injected'); END");
+  let done;
+  try {
+    const r2 = await ready(a, "a2");
+    done = await S.completeAddendumSession({ token: r2.token, accessId: a, caller: pin(a) });
+  } finally { h.exec("DROP TRIGGER inject_complete_fail"); }
+
+  assert.equal(done.ok, false, "it failed, after the pointer had already been advanced");
+  const after = db.getPublishedProposal(a);
+  assert.equal(after.signed_doc_id, before.signed_doc_id, "and the contract is the one it was before");
+  assert.equal(after.sign_status, before.sign_status);
+  assert.equal(store.getDocumentInfo(before.signed_doc_id).voided, false, "which still stands");
+  assert.equal(A.findAddendum(a, "a2").status, "pending", "nothing was recorded against the add-on");
+  assert.equal(A.findAddendum(a, "a1").status, "approved", "and the one already signed is untouched");
+  // The second attempt's own documents are withdrawn, not left live.
+  const live = A.liveUnsignedDocs(after.id, "a2");
+  assert.ok(live.every((d) => !d.voided), "a reopen gets a document, not a half-signed one");
 });
 
 // The approval email INVITES a signature, so it answers to the same gate. Asserted on the source because
