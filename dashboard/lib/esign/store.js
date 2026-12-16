@@ -42,7 +42,14 @@ export function documentIntact(id) {
   return !!d && sha256Hex(d.bytes) === d.sha256;
 }
 
-export function voidDocument(id) { h().prepare("UPDATE sign_documents SET voided=1 WHERE id=?").run(String(id)); }
+// Voiding is the only way a document goes away (the rows are immutable), so it has to take the pointers
+// with it. A proposal still pointing at a withdrawn document would keep serving it at /api/proposal-doc,
+// keep emailing it as the signed contract, and keep appending change orders to it.
+export function voidDocument(id) {
+  const docId = String(id);
+  h().prepare("UPDATE sign_documents SET voided=1 WHERE id=?").run(docId);
+  h().prepare("UPDATE proposals SET signed_doc_id=NULL WHERE signed_doc_id=?").run(docId);
+}
 
 export function setProposalSignPointers(proposalId, { unsignedDocId, signedDocId, signStatus } = {}) {
   const sets = [], args = [];

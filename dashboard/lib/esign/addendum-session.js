@@ -15,7 +15,7 @@
 import { randomBytes, createHash, timingSafeEqual } from "node:crypto";
 import { sqliteHandle, getPublishedProposal, getJobByAccessId, logProjectEvent, notifyRoles } from "../db.js";
 import { addendumTotals, addendumFingerprint } from "../proposal.js";
-import { getDocument, getDocumentInfo, documentIntact, storeDocument, setProposalSignPointers, recordSignEvent, listSignEvents, sha256Hex, newId } from "./store.js";
+import { getDocument, getDocumentInfo, documentIntact, storeDocument, setProposalSignPointers, recordSignEvent, listSignEvents, sha256Hex, newId, voidDocument } from "./store.js";
 import { maySignProposal } from "./access.js";
 import { mergeValues, cleanName, parsePngDataUrl } from "./capture.js";
 import { flattenSigned } from "./flatten.js";
@@ -86,6 +86,16 @@ export function validateAddendumSession(token, accessId, caller, { now = Date.no
   if (doc.meta?.fingerprint !== s.fingerprint) return fail("CHANGED", MSG.CHANGED);
   if (!documentIntact(s.doc_id)) return fail("TAMPERED", MSG.TAMPERED);
   return { ok: true, session: s, row, add, doc, values: parseValues(s) };
+}
+
+// Where the contract pointer goes when an add-on is signed, and where it goes back to if the rest of the
+// completion then fails. Null when there is nothing to move (see the call site).
+export function contractPointerFor(row, signedDocId) {
+  if (!row?.signed_name) return null;
+  return {
+    advance: { signedDocId, signStatus: "signed" },
+    undo: { signedDocId: row.signed_doc_id || null, signStatus: row.sign_status || "signed" },
+  };
 }
 
 // Open (or resume) a signing session for one add-on.
@@ -178,6 +188,7 @@ export async function completeAddendumSession({ token, accessId, caller, ip = nu
 
   const created = [];
   let wrote = null;
+  let advanced = null;          // the pointer move, and how to undo it, once it has actually been made
   try {
     const unsigned = getDocument(doc.id);
     const fields = doc.meta?.fields || [];
@@ -233,7 +244,8 @@ export async function completeAddendumSession({ token, accessId, caller, ip = nu
 
     // The contract becomes the longer document — but only where there IS a signed contract to extend. On a
     // proposal nobody has signed yet, advancing the pointer would make an unsigned proposal look signed.
-    if (row.signed_name) setProposalSignPointers(row.id, { signedDocId: stored.id, signStatus: "signed" });
+    const ptr = contractPointerFor(row, stored.id);
+    if (ptr) { setProposalSignPointers(row.id, ptr.advance); advanced = ptr; }
 
     h().prepare("UPDATE sign_sessions SET state='signed', completed_at=datetime('now','localtime') WHERE id=?").run(s.id);
     const total = addendumTotals(wrote).total;
@@ -248,7 +260,12 @@ export async function completeAddendumSession({ token, accessId, caller, ip = nu
     try {
       if (wrote) patchAddendum(accessId, addendumId, { status: add.status, signedName: add.signedName, signedAt: add.signedAt,
         signatureData: add.signatureData, signedFingerprint: add.signedFingerprint, history: add.history }, "system");
-      for (const id of created) h().prepare("UPDATE sign_documents SET voided=1 WHERE id=?").run(id);
+      for (const id of created) voidDocument(id);
+      // Put the contract pointer back AFTER the void, because voidDocument clears a pointer that
+      // references the document it withdraws, which is this one. Back, not cleared: unlike a first
+      // signature, an add-on is signed onto a contract that ALREADY has a signed document, and nulling
+      // the pointer would lose it.
+      if (advanced) setProposalSignPointers(row.id, advanced.undo);
     } catch { /* best effort */ }
     release();
     return fail("ERROR", e?.message || "Couldn't finish signing. Please try again.");

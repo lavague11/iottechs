@@ -14,7 +14,7 @@
 // Every write lands in a THROWAWAY DB_DIR, set before lib/db.js is imported.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -24,6 +24,7 @@ process.env.EMAIL_DISABLED = "1";
 process.env.TZ = "America/New_York";
 
 let db, A, S, store, P;
+const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 
 const PAYLOAD = { options: [{ id: "A", name: "Premium Security", services: [{ key: "camera", label: "Security Cameras", items: [{ id: "i1", name: "Camera", qty: 4, price: 150 }] }] }] };
 const ADDON = { id: "a1", title: "Second-floor line drop", items: [{ id: "x1", name: "Line Drop", type: "pos", qty: 1, price: 200, techPay: 60 }], at: "2026-12-01T10:00:00.000Z", status: "pending" };
@@ -240,4 +241,56 @@ test("one stored document per add-on, rebuilt only when it is out of date", asyn
   assert.equal(three.reused, false, "the content changed, so the document did");
   assert.notEqual(three.doc.id, one.doc.id);
   assert.equal(store.getDocumentInfo(one.doc.id).voided, true, "the stale one is kept for history, not served");
+});
+
+// ---- one way to sign a change order ---------------------------------------------------------------
+// The typed-name endpoint is retired. It wrote a name into the add-on record and called that a signature:
+// no document, no certificate, nothing binding the name to the pages the customer read. Two ways to sign
+// one thing, one of them weaker, is the thing worth removing -- not just the thing worth not using.
+test("POST /api/addendum no longer signs anything", () => {
+  const src = read("../app/api/addendum/route.js");
+  // The handler is a route module (next/headers), so it is read, not imported, here; the live 410 is
+  // checked against the running server.
+  const at = src.indexOf("export async function POST()");
+  assert.ok(at > 0, "it still answers, rather than 404ing a page that is already open");
+  const body = src.slice(at);
+  assert.match(body, /status: 410/, "gone, with a reason");
+  assert.match(body, /ok: false/);
+  assert.match(body, /signed on the document/i, "and it says where signing happens now");
+  assert.ok(!/saveToolData|signProposal|addendumFingerprint/.test(body), "and writes nothing");
+
+  for (const gone of ["saveToolData", "signedFingerprint", "addendumFingerprint", "notifyRoles", "logProjectEvent"]) {
+    assert.ok(!src.includes(gone), `the route can no longer ${gone}`);
+  }
+  assert.match(src, /export async function GET\(req\)/, "the add-on LIST it also serves is untouched");
+  assert.match(read("../app/project/[accessId]/install-addendum.jsx"), /fetch\(`\/api\/addendum\?project=/, "which the panel still reads");
+  // Nothing in the app posts to it any more.
+  for (const f of ["../app/project/[accessId]/install-addendum.jsx", "../app/project/[accessId]/proposal-footer.jsx", "../app/project/[accessId]/addendum-builder.jsx"]) {
+    assert.ok(!/method: "POST"[\s\S]{0,200}api\/addendum[^-]/.test(read(f)), f);
+  }
+});
+
+// ---- what the signer affirms ----------------------------------------------------------------------
+// A change order carries no acknowledgments (the terms were agreed on the contract this page is added to),
+// so the consent sheet is skipped and the capture sheet is the whole ceremony. One tick, next to the
+// signature it gates, is what keeps "I signed something" from being the customer's only account of it.
+test("a change order cannot be adopted until the attestation is ticked", () => {
+  const signer = read("../app/project/[accessId]/esign/esign-signer.jsx");
+  const sheet = read("../app/project/[accessId]/esign/capture-sheet.jsx");
+
+  assert.match(signer, /export const ATTESTATION = \{ addendum: "[^"]+" \}/, "per document, beside FINISH_LABEL");
+  assert.ok(!/ATTESTATION = \{[^}]*proposal:/.test(signer), "the proposal has the consent sheet instead");
+  assert.match(signer, /attestation=\{ATTESTATION\[kind\] \|\| null\}/, "handed to the capture sheet by kind");
+
+  // The gate itself: Adopt is disabled until `ready`, and `ready` now requires the tick.
+  assert.match(sheet, /attestation = null/, "absent for the proposal, so nothing changes there");
+  assert.match(sheet, /const ready = clean\.length >= 2 && \(!attestation \|\| attested\)/);
+  assert.match(sheet, /data-testid="esign-adopt" disabled=\{!ready \|\| busy\}/);
+  assert.match(sheet, /data-testid="esign-attest"/);
+  assert.match(sheet, /checked=\{attested\} onChange=\{\(e\) => setAttested\(e\.target\.checked\)\}/);
+
+  // The name stays the customer's to correct: pre-filled from the contract, still an editable input, and
+  // the Name field on the page reopens this sheet (esign-signer `tap`) rather than being read-only.
+  assert.match(sheet, /<input id="esg-name" className="esg-in" value=\{name\} autoComplete="name" onChange=/);
+  assert.match(signer, /setSheet\("capture"\);\s+\/\/ name/);
 });

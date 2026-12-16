@@ -9,13 +9,14 @@ import { Icon } from "./icons";
 
 const titleCase = (s) => String(s || "").replace(/(^|[\s'\-.])([a-z])/g, (_, p, c) => p + c.toUpperCase());
 
-export default function CaptureSheet({ defaultName = "", onAdopt, onCancel, busy = false, error = null }) {
+export default function CaptureSheet({ defaultName = "", attestation = null, onAdopt, onCancel, busy = false, error = null }) {
   const [name, setName] = useState(defaultName);
   // Type is the default: the name is pre-filled from PREPARED FOR, so the typed signature preview
   // renders immediately and the customer can Adopt without drawing. Draw/Upload stay available.
   const [tab, setTab] = useState("type");
   const [ink, setInk] = useState(false);          // draw tab has strokes
   const [upload, setUpload] = useState(null);     // { png } from the upload tab
+  const [attested, setAttested] = useState(false);   // only used where an attestation is required
   const [localErr, setLocalErr] = useState(null);
   const canvasRef = useRef(null), padRef = useRef(null), fileRef = useRef(null);
   const clean = titleCase(name).replace(/\s+/g, " ").trim();
@@ -50,7 +51,8 @@ export default function CaptureSheet({ defaultName = "", onAdopt, onCancel, busy
     try { setUpload({ png: await fileToPng(f) }); setLocalErr(null); } catch (x) { setUpload(null); setLocalErr(x.message); }
   }
 
-  const ready = clean.length >= 2 && (tab === "draw" ? ink : tab === "type" ? true : !!upload);
+  const ready = clean.length >= 2 && (!attestation || attested)
+    && (tab === "draw" ? ink : tab === "type" ? true : !!upload);
   function adopt() {
     if (!ready || busy) return;
     let data = null;
@@ -92,6 +94,12 @@ export default function CaptureSheet({ defaultName = "", onAdopt, onCancel, busy
             <input ref={fileRef} type="file" accept="image/*" hidden data-testid="esign-file" onChange={pickFile} />
             <button type="button" className="esg-ghost" onClick={() => fileRef.current?.click()}>{upload ? "Replace" : "Choose image"}</button>
           </div>
+        )}
+        {attestation && (
+          <label className="esg-ack" data-testid="esign-attest">
+            <input type="checkbox" checked={attested} onChange={(e) => setAttested(e.target.checked)} />
+            <span>{attestation}</span>
+          </label>
         )}
         {(localErr || error) && <div className="esg-err" role="alert">{localErr || error}</div>}
         <div className="esg-row">

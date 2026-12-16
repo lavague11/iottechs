@@ -1,8 +1,5 @@
 import { cookies } from "next/headers";
-import {
-  getToolData, saveToolData, actorName, logProjectEvent, notifyRoles, customerOwnsProjectAccount,
-} from "../../../lib/db";
-import { addendumFingerprint, addendumTotals } from "../../../lib/proposal";
+import { getToolData, customerOwnsProjectAccount } from "../../../lib/db";
 import { can } from "../../../lib/roles";
 
 // Stable JSON endpoint for the job-site ADDENDUM flow — READ the add-on list and the customer's SIGN
@@ -62,40 +59,18 @@ export async function GET(req) {
   return Response.json({ ok: true, addendums: sanitize(listOf(accessId).addendums, tok.role) });
 }
 
-// POST /api/addendum { project, addendumId, sign:{ name, data } } → the customer signs one add-on.
-// Binds the signature to the add-on's content fingerprint, exactly like the old signAddendumAction.
-export async function POST(req) {
-  const tok = await caller();
-  if (!tok) return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-  let body;
-  try { body = await req.json(); } catch { return Response.json({ ok: false, error: "bad body" }, { status: 400 }); }
-  const accessId = String(body.project || "");
-  const addendumId = String(body.addendumId || "");
-  const sign = body.sign || {};
-  if (!accessId || !addendumId) return Response.json({ ok: false, error: "missing fields" }, { status: 400 });
-  if (!can(tok.role, "addendum.sign")) return Response.json({ ok: false, error: "the customer signs add-ons" }, { status: 403 });
-  if (!ownsProject(tok, accessId)) return Response.json({ ok: false, error: "not your project" }, { status: 403 });
-  const name = String(sign.name || "").trim();
-  if (!name) return Response.json({ ok: false, error: "type your name to sign" }, { status: 400 });
-
-  const d = listOf(accessId);
-  const list = d.addendums;
-  const a = list.find((x) => x.id === addendumId);
-  if (!a) return Response.json({ ok: false, error: "add-on not found" }, { status: 404 });
-  if (a.needsPricing) return Response.json({ ok: false, error: "this add-on hasn't been priced yet" }, { status: 409 });
-  if (a.status === "voided") return Response.json({ ok: false, error: "this add-on was voided" }, { status: 409 });
-
-  const at = new Date().toISOString();
-  const wasResign = !!a.signedFingerprint;
-  Object.assign(a, {
-    status: "approved", signedName: name, signedAt: at, signatureData: sign.data || null,
-    signedFingerprint: addendumFingerprint(a), resignRequired: undefined,
-    history: [...(a.history || []), { verb: wasResign ? "re-signed" : "approved", at, by: name }],
-  });
-  saveToolData(accessId, "addendum", JSON.stringify(d), actorName(tok));
-  const total = addendumTotals(a).total;
-  try { logProjectEvent(accessId, { kind: "sign", label: `Add-on ${wasResign ? "re-signed" : "approved"} · ${a.title || "Job-site add-on"} — $${total.toFixed(2)}`, money: true, actor: name }); } catch { /* non-fatal */ }
-  try { notifyRoles(["admin", "manager"], { type: "signature", title: `Add-on ${wasResign ? "re-signed" : "signed"}`, body: `${name} signed "${a.title || "Job-site add-on"}" (${accessId}) — $${total.toFixed(2)}.`, link: `/project/${accessId}` }); } catch { /* non-fatal */ }
-  try { const { revalidatePath } = await import("next/cache"); revalidatePath(`/project/${accessId}`); } catch { /* non-fatal */ }
-  return Response.json({ ok: true, addendums: sanitize(list, tok.role) });
+// POST /api/addendum is RETIRED. It typed a name into the add-on record and called that a signature:
+// no document, no certificate, no audit trail, and nothing binding the name to the pages the customer
+// actually read. A change order is now signed the way the contract was, on the document itself, as a
+// page appended to the proposal (lib/esign/addendum-session.js). Nothing in the UI calls this; the
+// GET above is still the add-on list that install-addendum.jsx reads.
+//
+// 410 and not a deletion, because this route exists precisely for the case where a customer has a page
+// open from before a deploy (see the note at the top). Those pages posted here to sign. They get a
+// reason and something to do, instead of a 404 that looks like the site is broken.
+export async function POST() {
+  return Response.json({
+    ok: false,
+    error: "Change orders are now signed on the document. Reopen the project to sign.",
+  }, { status: 410 });
 }

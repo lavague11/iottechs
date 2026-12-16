@@ -17,6 +17,13 @@ import { startSignAction, saveSignValuesAction, completeSignAction,
 // that makes people hesitate over a signature.
 export const FINISH_LABEL = { proposal: "Sign & Accept Proposal", addendum: "Sign & Approve" };
 
+// What the signer must affirm before adopting a signature, per document. The proposal has the consent
+// sheet (the Section 83 acknowledgments) in front of it; a change order deliberately has no acks, because
+// the terms were agreed on the contract this page is being added to. That leaves one thing still worth
+// affirming: WHAT is being signed. It rides on the capture sheet rather than a sheet of its own, so the
+// change order stays one step and the tick sits next to the signature it gates.
+export const ATTESTATION = { addendum: "I approve this change order and agree it is added to my signed agreement." };
+
 export const SIGN_ACTIONS = {
   proposal: { start: startSignAction, save: saveSignValuesAction, complete: completeSignAction },
   addendum: { start: startAddendumSignAction, save: saveAddendumSignValuesAction, complete: completeAddendumSignAction },
@@ -319,7 +326,7 @@ export default function EsignSigner({ accessId, optKey, optLabel, reference, def
           <span className="esg-toast-tx"><b>{toastMsg.title}</b>{toastMsg.sub && <small>{toastMsg.sub}</small>}</span>
         </div>
       )}
-      {sheet === "capture" && <CaptureSheet defaultName={values.name || defaultName} busy={busy} error={err} onAdopt={adopt} onCancel={() => { setSheet(null); setErr(null); }} />}
+      {sheet === "capture" && <CaptureSheet defaultName={values.name || defaultName} attestation={ATTESTATION[kind] || null} busy={busy} error={err} onAdopt={adopt} onCancel={() => { setSheet(null); setErr(null); }} />}
       {/* Pre-adopt gate: agree to the terms the FIRST time Sign is tapped, before adopting a signature. */}
       {sheet === "consent" && <ConsentSheet acks={acks} initial={values.acks} busy={busy} error={err} confirmLabel="Continue to Signature" onConfirm={agreeThenCapture} onCancel={() => { setSheet(null); setErr(null); }} />}
     </div>,

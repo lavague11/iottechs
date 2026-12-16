@@ -115,7 +115,7 @@ test("B6: every add-on total comes from addendumTotals, with no hand-rolled copi
   const files = {
     "lib/addendum-pdf.js": "the change-order PDF",
     "lib/email.js": "the approval email",
-    "app/api/addendum/route.js": "the signed-add-on event label",
+    "lib/esign/addendum-session.js": "the signed-add-on event label",
     "app/project/[accessId]/proposal-actions.js": "the same label server-side",
   };
   for (const [rel, what] of Object.entries(files)) {

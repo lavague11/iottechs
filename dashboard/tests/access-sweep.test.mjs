@@ -92,7 +92,7 @@ test("every exported server action in the project folder that reads the ledger g
 
 // ---- money events carry a structured flag ----------------------------------------------------------
 test("events whose label carries a dollar figure are flagged at the call site", () => {
-  for (const [f, n] of [["app/api/addendum/route.js", 1], ["app/api/proposal-import/route.js", 2], ["app/project/[accessId]/proposal-actions.js", 2]]) {
+  for (const [f, n] of [["lib/esign/addendum-session.js", 1], ["app/api/proposal-import/route.js", 2], ["app/project/[accessId]/proposal-actions.js", 2]]) {
     const hits = read(f).split("\n").filter((l) => /logProjectEvent\(/.test(l) && /\$\$\{|\$\{amt\}|Payment canceled/.test(l));
     assert.ok(hits.length >= n, `${f}: expected >= ${n} money events`);
     for (const l of hits) assert.match(l, /money: true/, `${f}: ${l.trim().slice(0, 70)}`);

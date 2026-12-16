@@ -304,14 +304,17 @@ async function invoicePdfAttachment(accessId, dueDate, invoiceNo) {
 
 // The stored SIGNED proposal PDF (flattened + certified) for the signed-contract notification. Null if
 // nothing is signed yet.
-async function signedPdfAttachment(accessId) {
+export async function signedPdfAttachment(accessId) {
   try {
     const { getPublishedProposal, getActiveProposal, getJobByAccessId } = await import("./db.js");
     const row = getPublishedProposal(accessId) || getActiveProposal(accessId);
     if (!row?.signed_doc_id) return null;
     const { getDocument } = await import("./esign/store.js");
     const d = getDocument(row.signed_doc_id);
-    if (!d?.bytes) return null;
+    // A voided document stays in the audit trail but is no longer the contract. Serving it is already
+    // office-only (lib/esign/serve.js); attaching it to an email would hand it to the customer as if it
+    // still stood. Reached only through stale data now that voidDocument clears the pointer with it.
+    if (!d?.bytes || d.voided) return null;
     return { filename: attachmentName("Signed Proposal", { customer: customerLabelOf(getJobByAccessId(accessId)), docNo: proposalDocNo(row) }),
       content: Buffer.from(d.bytes).toString("base64"), content_type: "application/pdf" };
   } catch (e) { console.error(`[email:signed-pdf] ${e?.message || e}`); return null; }
